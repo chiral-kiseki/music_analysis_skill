@@ -36,6 +36,7 @@ songs/*
 # === Local Backups & Model Weights ===
 backups/*.zip
 backups/*.tar.gz
+.mt3_checkpoints/
 *.ckpt
 *.pth
 *.pt

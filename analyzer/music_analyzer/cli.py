@@ -34,6 +34,7 @@ from .schema import (
 )
 from .srt import export_commentary_srt, export_lyrics_srt, import_lyrics_srt
 from .stems import separate_stems
+from .transcribe import import_track_override, transcribe_song_stems
 
 app = typer.Typer(help="Music analysis & Premiere/Remotion data pipeline CLI.")
 console = Console()
@@ -261,6 +262,51 @@ def metrics_cmd(
     if export_previews:
         previews = export_listening_previews(song_dir)
         console.print(f"[green]Exported {len(previews)} lightweight stem preview MP3(s)[/] under {song_dir / 'cache' / 'previews'}")
+
+
+@app.command("transcribe")
+def transcribe_cmd(
+    song_dir: Path = typer.Argument(..., help="Song directory containing separated stems/"),
+    engine: str = typer.Option("hybrid", "--engine", help="AMT engine: hybrid (Basic Pitch ONNX + ADTOF drums) or yourmt3"),
+    bpm: Optional[float] = typer.Option(None, "--bpm", help="Override MIDI tempo metadata"),
+    device: Optional[str] = typer.Option(None, "--device", help="Force device: cuda / cpu"),
+    rebuild_only: bool = typer.Option(False, "--rebuild-only", help="Skip AI inference and rebuild score.json/full_band.mid from auto/ + overrides/"),
+    export_auditions: bool = typer.Option(False, "--export-auditions", help="Export L/R stereo MP3 auditions (Left=real stem, Right=MIDI synth)"),
+) -> None:
+    """Transcribe separated stems into clean per-track MIDI files + unified score.json (respecting midi/overrides/)."""
+    console.print(f"[bold cyan]Transcribing stems[/] for [green]{song_dir.name}[/] (engine={engine}) ...")
+    score = transcribe_song_stems(
+        song_dir=song_dir,
+        engine=engine,
+        bpm=bpm,
+        device=device,
+        rebuild_only=rebuild_only,
+        export_auditions=export_auditions,
+    )
+    tbl = Table(title=f"Unified MIDI Score: {song_dir.name}")
+    tbl.add_column("Track", style="cyan")
+    tbl.add_column("Source", style="magenta")
+    tbl.add_column("Events", style="green")
+    tbl.add_column("MIDI File")
+    for stem, info in score.get("tracks", {}).items():
+        tbl.add_row(stem, info["source"], str(info["count"]), info["midiFile"])
+    console.print(tbl)
+    console.print(f"[bold green]Ready:[/] {song_dir / 'midi' / 'score.json'} & {song_dir / 'midi' / 'full_band.mid'}")
+    if export_auditions:
+        console.print(f"[green]Audition MP3s saved under:[/] {song_dir / 'midi' / 'auditions'}")
+
+
+@app.command("import-track-midi")
+def import_track_midi_cmd(
+    song_dir: Path = typer.Argument(..., help="Song directory"),
+    track: str = typer.Argument(..., help="Track name: vocals / guitar / bass / drums / piano"),
+    midi_path: Path = typer.Argument(..., help="Path to user-curated or downloaded .mid file"),
+    bpm: Optional[float] = typer.Option(None, "--bpm", help="Optional tempo metadata"),
+) -> None:
+    """Install a curated .mid override for one track and rebuild score.json + full_band.mid."""
+    score = import_track_override(song_dir=song_dir, stem=track, midi_path=midi_path, bpm=bpm)
+    info = score["tracks"].get(track, {})
+    console.print(f"[bold green]Installed override for {track}:[/] {info.get('count', 0)} events -> {info.get('midiFile', '')}")
 
 
 @app.command("export-html")

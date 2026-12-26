@@ -2,13 +2,14 @@
 
 Visual design:
 - 100% borderless modules across the entire 1920x1080 canvas (zero card outlines/borders)
-- Full-width horizontal multi-track timeline:
-  * Compact opaque left zone (~0..14%) -> smooth gradient (~14..38%) -> highly transparent mid-right (~38..100%)
-  * Vocals: monophonic pYIN horizontal pitch bars
-  * Guitar: polyphonic CQT horizontal multi-note pitch bars (captures riffs, solos, arpeggios & chord stacks!)
-  * Bass: monophonic pYIN horizontal pitch bars with crisp attack ticks
-  * Drums: 4-sublane horizontal percussion dashes (Hi-Hat / Tom / Snare / Kick)
-- Preserved beat-sweeping rhythm metronome (`x-ox--x-`) + borderless live 4-stem bar + Loudness & Soundbox deck + synced Chinese lyrics
+- Full-width horizontal multi-track timeline driven by REAL transcribed MIDI (`songs/<slug>/midi/score.json`,
+  respecting any manual overrides in `songs/<slug>/midi/overrides/*.mid`!):
+  * Compact opaque left zone (~0..13%) -> smooth gradient (~13..44%) -> highly transparent mid-right (~44..100%)
+  * Vocals: clean monophonic MIDI pitch bars
+  * Guitar: clean polyphonic pure-score MIDI pitch bars (overtone-pruned, <=3 voices)
+  * Bass: clean monophonic MIDI pitch bars with crisp attack ticks
+  * Drums: neural ADTOF-pytorch 4-sublane percussion dashes (Hi-Hat/Crash / Tom / Snare / Kick)
+- Preserved beat-sweeping rhythm metronome (`x-ox--x-`) + borderless live stem bar + Loudness & Soundbox deck + synced Chinese lyrics
 """
 
 from __future__ import annotations
@@ -19,263 +20,46 @@ from typing import Any
 
 import librosa
 import numpy as np
-from scipy.signal import butter, filtfilt
 
 from .audio_io import load_audio
 from .metrics import compute_stereo_metrics, rms_dbfs
 from .schema import StemName
+from .transcribe import build_unified_score, transcribe_song_stems
 
 TRACK_ORDER: tuple[StemName, ...] = ("vocals", "guitar", "bass", "drums", "piano", "other")
 
 
-def _bandpass(y: np.ndarray, sr: int, lo: float, hi: float) -> np.ndarray:
-    nyq = 0.5 * sr
-    b, a = butter(3, [max(1e-4, lo / nyq), min(0.999, hi / nyq)], btype="band")
-    return filtfilt(b, a, y).astype(np.float32)
+def _load_or_build_score(song_dir: Path) -> dict[str, Any]:
+    """Load unified MIDI score.json; auto-refresh if user added/updated midi/overrides/*.mid, or auto-transcribe if missing."""
+    midi_dir = song_dir / "midi"
+    score_path = midi_dir / "score.json"
+    ov_dir = midi_dir / "overrides"
 
+    if not score_path.is_file():
+        return transcribe_song_stems(song_dir, engine="hybrid")
 
-def _extract_pitch_bars(
-    mono: np.ndarray,
-    sr: int,
-    fmin: float,
-    fmax: float,
-    db_gate: float = -40.0,
-    min_dur: float = 0.08,
-    split_onsets: bool = False,
-) -> list[list[float]]:
-    """Extract horizontal piano-roll bars [startSec, endSec, midi, intensity] using pYIN + RMS gating."""
-    hop = 512
-    f0, voiced, prob = librosa.pyin(mono, fmin=fmin, fmax=fmax, sr=sr, hop_length=hop)
-    rms = librosa.feature.rms(y=mono, frame_length=1024, hop_length=hop)[0]
-    times = librosa.frames_to_time(np.arange(len(f0)), sr=sr, hop_length=hop)
-    dbs = 20.0 * np.log10(rms + 1e-12)
-    peak_db = float(np.percentile(dbs, 98)) if len(dbs) else -10.0
-
-    onset_times = np.array([])
-    if split_onsets:
-        oenv = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
-        omax = float(np.percentile(oenv, 99)) if len(oenv) else 1.0
-        if omax > 1e-6:
-            oframes = librosa.onset.onset_detect(
-                onset_envelope=oenv / omax,
-                sr=sr,
-                hop_length=hop,
-                delta=0.22,
-                wait=max(3, int(round(0.14 * sr / hop))),
-                units="frames",
-            )
-            onset_times = librosa.frames_to_time(oframes, sr=sr, hop_length=hop)
-
-    bars: list[list[float]] = []
-    cur_midi: int | None = None
-    cur_start = 0.0
-    cur_dbs: list[float] = []
-
-    def flush(end_t: float) -> None:
-        nonlocal cur_midi, cur_dbs
-        if cur_midi is not None and (end_t - cur_start) >= min_dur:
-            md = float(np.mean(cur_dbs)) if cur_dbs else db_gate
-            inten = float(np.clip((md - db_gate) / max(6.0, peak_db - db_gate), 0.35, 1.0))
-            bars.append([round(cur_start, 3), round(end_t, 3), int(cur_midi), round(inten, 2)])
-        cur_midi = None
-        cur_dbs = []
-
-    for i in range(len(f0)):
-        t = float(times[i])
-        db = float(dbs[i]) if i < len(dbs) else -80.0
-        if (not voiced[i]) or np.isnan(f0[i]) or f0[i] <= 0 or db < db_gate or prob[i] < 0.25:
-            flush(t)
-            continue
-        m = int(round(float(librosa.hz_to_midi(float(f0[i])))))
-        if cur_midi is None:
-            cur_midi = m
-            cur_start = t
-            cur_dbs = [db]
-        elif abs(m - cur_midi) >= 1:
-            flush(t)
-            cur_midi = m
-            cur_start = t
-            cur_dbs = [db]
-        else:
-            cur_dbs.append(db)
-    if len(times):
-        flush(float(times[-1]))
-
-    merged: list[list[float]] = []
-    for s0, s1, m, inten in bars:
-        if merged and merged[-1][2] == m and (s0 - merged[-1][1]) < 0.07:
-            merged[-1][1] = s1
-            merged[-1][3] = round(max(merged[-1][3], inten), 2)
-        else:
-            merged.append([s0, s1, m, inten])
-
-    if not split_onsets or len(onset_times) == 0:
-        return merged
-
-    out: list[list[float]] = []
-    for s0, s1, m, inten in merged:
-        inner = onset_times[(onset_times > s0 + 0.14) & (onset_times < s1 - 0.10)]
-        cuts = [s0]
-        for ot in inner:
-            if float(ot) - cuts[-1] >= 0.14:
-                cuts.append(float(ot))
-        cuts.append(s1)
-        for k in range(len(cuts) - 1):
-            c0, c1 = cuts[k], cuts[k + 1]
-            vis_end = max(c0 + 0.06, c1 - 0.025) if k < len(cuts) - 2 else c1
-            out.append([round(c0, 3), round(vis_end, 3), m, inten])
-    return out
-
-
-def _extract_polyphonic_pitch_bars(
-    mono: np.ndarray,
-    sr: int,
-    min_midi: int = 40,   # E2
-    n_semitones: int = 44, # E2 .. B5
-    max_voices: int = 3,
-    db_gate: float = -42.0,
-    min_dur: float = 0.07,
-) -> list[list[float]]:
-    """Extract crisp polyphonic piano-roll bars [startSec, endSec, midi, intensity] for electric guitar / piano.
-
-    Uses Constant-Q Transform (CQT) with local-peak picking across semitones + onset segmentation so
-    single-note riffs, arpeggios, solos, double-stops, and full chords all display true pitch structure.
-    """
-    hop = 512
-    fmin = float(librosa.midi_to_hz(min_midi))
-    C = np.abs(librosa.cqt(y=mono, sr=sr, hop_length=hop, fmin=fmin, n_bins=n_semitones, bins_per_octave=12))
-    times = librosa.frames_to_time(np.arange(C.shape[1]), sr=sr, hop_length=hop)
-
-    rms = librosa.feature.rms(y=mono, frame_length=1024, hop_length=hop)[0]
-    dbs = 20.0 * np.log10(rms + 1e-12)
-    global_peak = float(np.percentile(C, 99.6)) if C.size else 1.0
-    if global_peak <= 1e-6:
-        return []
-    C_norm = np.clip(C / global_peak, 0.0, 1.0)
-
-    # Detect guitar attack onsets to cleanly articulate repeated strums / funk chops
-    oenv = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
-    omax = float(np.percentile(oenv, 99)) if len(oenv) else 1.0
-    onset_frames: set[int] = set()
-    if omax > 1e-6:
-        oframes = librosa.onset.onset_detect(
-            onset_envelope=oenv / omax,
-            sr=sr,
-            hop_length=hop,
-            delta=0.20,
-            wait=max(2, int(round(0.11 * sr / hop))),
-            units="frames",
-        )
-        onset_frames = set(int(f) for f in oframes)
-
-    # Per-frame local-peak polyphonic selection (up to max_voices prominent distinct semitones)
-    active_map: dict[int, tuple[float, list[float]]] = {}
-    notes: list[list[float]] = []
-
-    def close_voice(midi_note: int, end_t: float) -> None:
-        s0, vals = active_map.pop(midi_note)
-        if end_t - s0 >= min_dur:
-            inten = float(np.clip(np.mean(vals) * 1.15, 0.25, 1.0))
-            notes.append([round(s0, 3), round(end_t, 3), int(midi_note), round(inten, 2)])
-
-    for fi in range(C_norm.shape[1]):
-        t = float(times[fi])
-        db = float(dbs[fi]) if fi < len(dbs) else -80.0
-
-        # If a sharp guitar strum/pick onset occurs, split ongoing notes cleanly
-        if fi in onset_frames and active_map:
-            for m_key in list(active_map.keys()):
-                if t - active_map[m_key][0] >= 0.11:
-                    close_voice(m_key, max(active_map[m_key][0] + 0.06, t - 0.02))
-
-        col = C_norm[:, fi]
-        frame_max = float(np.max(col))
-        chosen: dict[int, float] = {}
-        if db >= db_gate and frame_max >= 0.10:
-            # Find semitone local maxima (avoid smeared adjacent bins)
-            peaks: list[tuple[float, int]] = []
-            for b in range(n_semitones):
-                v = float(col[b])
-                if v < max(0.11, frame_max * 0.44):
-                    continue
-                left_v = float(col[b - 1]) if b > 0 else 0.0
-                right_v = float(col[b + 1]) if b + 1 < n_semitones else 0.0
-                if v >= left_v and v >= right_v:
-                    peaks.append((v, min_midi + b))
-            peaks.sort(reverse=True)
-
-            # Suppress pure octave/fifth overtones slightly if already crowded, keep up to max_voices
-            for v, m in peaks:
-                if len(chosen) >= max_voices:
-                    break
-                # Avoid clustering two notes only 1 semitone apart
-                if any(abs(m - ex) <= 1 for ex in chosen):
-                    continue
-                chosen[m] = v
-
-        # Close voices no longer active
-        for m_key in list(active_map.keys()):
-            if m_key not in chosen:
-                close_voice(m_key, t)
-        # Update or open voices
-        for m_key, v in chosen.items():
-            if m_key in active_map:
-                active_map[m_key][1].append(v)
-            else:
-                active_map[m_key] = (t, [v])
-
-    if len(times):
-        end_all = float(times[-1])
-        for m_key in list(active_map.keys()):
-            close_voice(m_key, end_all)
-
-    notes.sort(key=lambda x: (x[0], x[2]))
-    return notes
-
-
-def _extract_drum_sublanes(drums_mono: np.ndarray, sr: int) -> list[list[float]]:
-    """Extract 4-sublane drum dash events [timeSec, laneIdx(0=hihat,1=tom,2=snare,3=kick), intensity]."""
-    bands = [
-        (0, 5000.0, min(14000.0, sr * 0.45), 0.22, 0.09),  # hi-hat / cymbals (top)
-        (1, 135.0, 340.0, 0.30, 0.12),                    # tom
-        (2, 340.0, 2600.0, 0.24, 0.11),                   # snare
-        (3, 35.0, 135.0, 0.22, 0.11),                     # kick (bottom)
-    ]
-    hop = 256
-    events: list[list[float]] = []
-    for lane_idx, lo, hi, delta, min_gap in bands:
-        filt = _bandpass(drums_mono, sr, lo, hi)
-        if float(np.max(np.abs(filt))) < 1e-4:
-            continue
-        oenv = librosa.onset.onset_strength(y=filt, sr=sr, hop_length=hop)
-        omax = float(np.percentile(oenv, 99.5)) if len(oenv) else 1.0
-        if omax <= 1e-6:
-            continue
-        norm = np.clip(oenv / omax, 0.0, 1.0)
-        frames = librosa.onset.onset_detect(
-            onset_envelope=norm,
-            sr=sr,
-            hop_length=hop,
-            delta=delta,
-            wait=max(2, int(round(min_gap * sr / hop))),
-            units="frames",
-        )
-        for f in frames:
-            t = float(librosa.frames_to_time(f, sr=sr, hop_length=hop))
-            val = float(norm[min(f, len(norm) - 1)])
-            if val < 0.18:
-                continue
-            events.append([round(t, 3), lane_idx, round(val, 2)])
-    events.sort(key=lambda x: x[0])
-    return events
+    score_mtime = score_path.stat().st_mtime
+    needs_rebuild = False
+    if ov_dir.is_dir():
+        for ov_mid in ov_dir.glob("*.mid"):
+            if ov_mid.stat().st_mtime > score_mtime:
+                needs_rebuild = True
+                break
+    score_data = json.loads(score_path.read_text(encoding="utf-8"))
+    if needs_rebuild:
+        return build_unified_score(song_dir, bpm=float(score_data.get("bpm", 120.0)))
+    return score_data
 
 
 def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
-    """Extract 10Hz envelopes + full-width multi-track pitched note bars directly from stems/."""
+    """Extract 10Hz acoustic envelopes from stems/ + load true MIDI score tracks from midi/score.json."""
     stems_dir = song_dir / "stems"
     mix_path = stems_dir / "mix_48k.wav"
     if not mix_path.is_file():
         raise FileNotFoundError(f"Expected {mix_path}. Run `separate` first.")
+
+    score_data = _load_or_build_score(song_dir)
+    score_tracks = score_data.get("tracks", {})
 
     sr = 22050
     mix_st, _ = load_audio(mix_path, target_sr=sr, stereo=True)
@@ -342,69 +126,40 @@ def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
 
     tracks_data: list[dict[str, Any]] = []
 
-    if "vocals" in stem_monos:
-        v_bars = _extract_pitch_bars(stem_monos["vocals"], sr, fmin=110.0, fmax=1050.0, db_gate=-38.0, min_dur=0.09, split_onsets=False)
-        mids = [b[2] for b in v_bars] or [52, 74]
+    pitched_meta = [
+        ("vocals", "主唱人声", "#ff5fa2", False),
+        ("guitar", "电吉他", "#f5b041", True),
+        ("piano", "钢琴 / 键盘", "#fb7185", True),
+        ("bass", "电贝斯", "#c084fc", False),
+    ]
+    for tid, label, color, is_poly in pitched_meta:
+        if tid not in score_tracks:
+            continue
+        tinfo = score_tracks[tid]
+        notes = tinfo.get("notes", [])
         tracks_data.append({
-            "id": "vocals",
-            "label": "主唱人声",
+            "id": tid,
+            "label": label,
             "kind": "pitch",
-            "color": "#ff5fa2",
-            "minMidi": int(np.percentile(mids, 2)) - 2,
-            "maxMidi": int(np.percentile(mids, 98)) + 2,
-            "notes": v_bars,
+            "poly": is_poly,
+            "source": tinfo.get("source", "auto"),
+            "color": color,
+            "minMidi": tinfo.get("minMidi", 40),
+            "maxMidi": tinfo.get("maxMidi", 76),
+            "notes": notes,
         })
 
-    if "guitar" in stem_monos:
-        g_bars = _extract_polyphonic_pitch_bars(stem_monos["guitar"], sr, min_midi=40, n_semitones=44, max_voices=3, db_gate=-42.0, min_dur=0.07)
-        gmids = [b[2] for b in g_bars] or [48, 76]
-        tracks_data.append({
-            "id": "guitar",
-            "label": "电吉他",
-            "kind": "pitch",
-            "poly": True,
-            "color": "#f5b041",
-            "minMidi": int(np.percentile(gmids, 2)) - 2,
-            "maxMidi": int(np.percentile(gmids, 98)) + 2,
-            "notes": g_bars,
-        })
-
-    if "piano" in stem_monos:
-        p_bars = _extract_polyphonic_pitch_bars(stem_monos["piano"], sr, min_midi=36, n_semitones=52, max_voices=4, db_gate=-44.0, min_dur=0.07)
-        pmids = [b[2] for b in p_bars] or [48, 78]
-        tracks_data.append({
-            "id": "piano",
-            "label": "钢琴 / 键盘",
-            "kind": "pitch",
-            "poly": True,
-            "color": "#fb7185",
-            "minMidi": int(np.percentile(pmids, 2)) - 2,
-            "maxMidi": int(np.percentile(pmids, 98)) + 2,
-            "notes": p_bars,
-        })
-
-    if "bass" in stem_monos:
-        b_bars = _extract_pitch_bars(stem_monos["bass"], sr, fmin=35.0, fmax=260.0, db_gate=-41.0, min_dur=0.08, split_onsets=True)
-        bmids = [b[2] for b in b_bars] or [33, 55]
-        tracks_data.append({
-            "id": "bass",
-            "label": "电贝斯",
-            "kind": "pitch",
-            "color": "#c084fc",
-            "minMidi": int(np.percentile(bmids, 2)) - 2,
-            "maxMidi": int(np.percentile(bmids, 98)) + 2,
-            "notes": b_bars,
-        })
-
-    if "drums" in stem_monos:
+    if "drums" in score_tracks:
+        dinfo = score_tracks["drums"]
         tracks_data.append({
             "id": "drums",
             "label": "架子鼓",
             "kind": "drums",
+            "source": dinfo.get("source", "auto"),
             "color": "#e2e8f0",
             "laneColors": ["#7dd3fc", "#c4b5fd", "#f8fafc", "#fbbf24"],
             "subLabels": ["镲", "嗵", "军", "底"],
-            "hits": _extract_drum_sublanes(stem_monos["drums"], sr),
+            "hits": dinfo.get("hits", []),
         })
 
     return {
@@ -1178,24 +933,26 @@ function drawTimeline(sec, accent) {
       }
 
       for (let k = sIdx; k < hits.length; k++) {
-        const [ht, laneIdx, inten] = hits[k];
+        const [ht, laneIdx, inten, midiPitch = 0] = hits[k];
         if (ht > maxSec) break;
         const x = playheadX + (ht - sec) * pxPerSec;
         const y = bandTop + padV + laneIdx * subStep;
-        const dashW = 10 + inten * 8;
+        const isCrash = laneIdx === 0 && midiPitch === 49;
+        const dashW = (isCrash ? 18 : 10) + inten * 8;
         const isHitNow = Math.abs(ht - sec) < 0.045;
         const isPast = ht < sec;
+        const baseColor = isCrash ? "#fef08a" : laneColors[laneIdx];
 
         tlCtx.save();
         if (isHitNow) {
           tlCtx.fillStyle = "#ffffff";
-          tlCtx.shadowColor = laneColors[laneIdx];
+          tlCtx.shadowColor = baseColor;
           tlCtx.shadowBlur = 12;
           tlCtx.fillRect(x - dashW / 2, y - 3.2, dashW + 4, 6.4);
         } else {
-          tlCtx.fillStyle = laneColors[laneIdx];
-          tlCtx.globalAlpha = isPast ? (0.55 + inten * 0.4) : (0.24 + inten * 0.22);
-          tlCtx.fillRect(x - dashW / 2, y - 2.2, dashW, 4.4);
+          tlCtx.fillStyle = baseColor;
+          tlCtx.globalAlpha = isPast ? (0.58 + inten * 0.38) : (0.24 + inten * 0.22);
+          tlCtx.fillRect(x - dashW / 2, y - (isCrash ? 2.8 : 2.2), dashW, isCrash ? 5.6 : 4.4);
         }
         tlCtx.restore();
       }

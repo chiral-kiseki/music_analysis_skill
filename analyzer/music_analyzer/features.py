@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import librosa
@@ -361,15 +362,71 @@ def analyze_song_directory(
             stem_abs_map[s] = p
 
     drum_hits: list[DrumHitEvent] = []
-    if "drums" in stem_abs_map:
-        d_audio, d_sr = load_audio(stem_abs_map["drums"], target_sr=22050, stereo=False)
-        drum_hits = extract_drum_hits(d_audio[0], d_sr, bpm, beat_offset)
-
     staff_events: list[StaffNoteEvent] = []
-    melody_src = stem_abs_map.get("vocals") or stem_abs_map.get("piano")
-    if melody_src is not None:
-        m_audio, m_sr = load_audio(melody_src, target_sr=22050, stereo=False)
-        staff_events = extract_melody_notes(m_audio[0], m_sr, bpm, beat_offset, track="melody")
+    score_path = song_dir / "midi" / "score.json"
+
+    if score_path.is_file():
+        # Prefer unified neural MIDI score (auto + overrides) as single source of truth!
+        score_data = json.loads(score_path.read_text(encoding="utf-8"))
+        score_tracks = score_data.get("tracks", {})
+        beat_dur = 60.0 / bpm
+        step_dur = beat_dur / 4.0
+        lane_names: dict[int, DrumLane] = {0: "hihat", 1: "tom", 2: "snare", 3: "kick"}
+
+        if "drums" in score_tracks:
+            hits_by_key: dict[tuple[int, int, DrumLane], DrumHitEvent] = {}
+            for h in score_tracks["drums"].get("hits", []):
+                ht, l_idx, inten = float(h[0]), int(h[1]), float(h[2])
+                lane = lane_names.get(l_idx, "hihat")
+                rel = ht - beat_offset
+                if rel < -step_dur * 0.5:
+                    continue
+                step_total = max(0, int(round(rel / step_dur)))
+                bar = step_total // 16 + 1
+                step16 = step_total % 16
+                key = (bar, step16, lane)
+                if key not in hits_by_key or inten > hits_by_key[key].intensity:
+                    hits_by_key[key] = DrumHitEvent(
+                        timeSec=round(ht, 4),
+                        bar=bar,
+                        step16=step16,
+                        lane=lane,
+                        intensity=round(inten, 3),
+                    )
+            drum_hits = sorted(hits_by_key.values(), key=lambda x: (x.timeSec, x.lane))
+
+        track_map = [("vocals", "melody"), ("guitar", "guitar"), ("bass", "bass"), ("piano", "piano_rh")]
+        for stem_k, tr_label in track_map:
+            if stem_k not in score_tracks:
+                continue
+            for n in score_tracks[stem_k].get("notes", []):
+                s0, s1, midi_n, inten = float(n[0]), float(n[1]), int(n[2]), float(n[3])
+                rel_s = max(0.0, s0 - beat_offset)
+                bar_n = int(rel_s // (beat_dur * 4.0)) + 1
+                beat_n = (rel_s % (beat_dur * 4.0)) / beat_dur + 1.0
+                staff_events.append(
+                    StaffNoteEvent(
+                        startSec=round(s0, 4),
+                        endSec=round(max(s0 + 0.05, s1), 4),
+                        midi=midi_n,
+                        pitchName=midi_to_pitch_name(midi_n),
+                        durationBeats=round(max(0.125, (s1 - s0) / beat_dur), 3),
+                        track=tr_label,  # type: ignore[arg-type]
+                        bar=bar_n,
+                        beat=round(beat_n, 3),
+                        velocity=round(inten, 3),
+                    )
+                )
+        staff_events.sort(key=lambda e: (e.startSec, e.midi))
+    else:
+        if "drums" in stem_abs_map:
+            d_audio, d_sr = load_audio(stem_abs_map["drums"], target_sr=22050, stereo=False)
+            drum_hits = extract_drum_hits(d_audio[0], d_sr, bpm, beat_offset)
+
+        melody_src = stem_abs_map.get("vocals") or stem_abs_map.get("piano")
+        if melody_src is not None:
+            m_audio, m_sr = load_audio(melody_src, target_sr=22050, stereo=False)
+            staff_events = extract_melody_notes(m_audio[0], m_sr, bpm, beat_offset, track="melody")
 
     stem_activity = compute_stem_bar_activity(stem_abs_map, duration_sec, bpm, beat_offset)
 
