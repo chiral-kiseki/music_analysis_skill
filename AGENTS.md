@@ -28,7 +28,12 @@ This repository is a long-running music analysis and animation project. Every AI
    - Do **NOT** suggest or force opening a new conversation just because context is growing.
    - Update `handoffs/LATEST_HANDOFF.md` only at major phase milestones, when the user explicitly requests a handoff, or when stopping on an external blocker.
 
-6. **GitHub Shareability & Relative Paths**:
+6. **Analysis & Script First Gate (先分析与文稿，按需再生成动画)**:
+   - For every new song, **NEVER start generating or rendering animations on the first pass**.
+   - Stage 1 MUST stop after producing the musical breakdown analysis and written script (`songs/<slug>/analysis.md`, plus stem/feature data as needed) and presenting it to the user.
+   - Only curate animation timelines or run Remotion rendering when the user **explicitly asks to generate animations**.
+
+7. **GitHub Shareability & Relative Paths**:
    - All scripts, configs, documentation, and `.agents/skills/music_analysis/` MUST use repo-relative paths—never hardcode machine-specific absolute paths (`D:\...`, `C:\Users\...`).
 
 For complete procedures and templates, read `docs/AI_WORKFLOW_RULES.md`.

@@ -32,7 +32,7 @@
 - **Python**: `.venv` (CPython 3.11.4 via `uv`), `torch 2.7.1+cu126`, `demucs 4.1.0`, `librosa 0.11.0`, `imageio-ffmpeg 0.8.2`
 - **Node / Remotion**: Node `v24.13.1`, Remotion `4.0.x`, Chrome Headless Shell 已缓存至 `renderer/node_modules/.remotion/`
 - **默认导出规格**: 1920×1080, 60fps, 音频 48000Hz 24-bit WAV；Premiere Pro 首选 `prores-alpha` (`ProRes 4444 .mov`)，另支持 `greenscreen` (`#00FF00 .mp4`)、`webm-alpha` 与 `preview`。
-- **关键红线**: 无需因上下文增长主动新开对话；Git 严禁纳入 `songs/*` 任何分析成果与原曲；AI 严禁自动推送 GitHub；仅在用户明确要求时才运行 `scripts/backup.py`（且仅备份代码与 Skill 文件）。
+- **关键红线**: 无需因上下文增长主动新开对话；每首新歌第一步先产出音乐分析与文字稿（`analysis.md`），仅在用户明确要求时才生成动画；Git 严禁纳入 `songs/*` 任何分析成果与原曲；AI 严禁自动推送 GitHub；仅在用户明确要求时才运行 `scripts/backup.py`（且仅备份代码与 Skill 文件）。
 - **已知环境注意点**:
   - 沙箱环境下 `uv run music-analyze` 的 exe trampoline 可能报路径规范化错，此时可用 `.venv\Scripts\python.exe -m music_analyzer.cli`。
   - Remotion 内置 Windows `ffmpeg.exe` 在 AppContainer 沙箱内可能因 DLL 限制退出，实际编码渲染需正常终端或放行执行；静态帧 `remotion still` 与 `tsc` 可完全在沙箱内离线运行。

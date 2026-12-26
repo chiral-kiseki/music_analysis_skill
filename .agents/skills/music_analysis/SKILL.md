@@ -12,7 +12,8 @@ description: >-
 # `music_analysis` Workspace Skill (v0.1 Scaffold)
 
 > **Status**: v0.1 baseline scaffolded alongside the repository toolchain. Refine this skill and its `references/` after each real song breakdown as patterns stabilize.
-> **Governance**: Always obey `AGENTS.md` and `docs/AI_WORKFLOW_RULES.md` (step-by-step logging, pre-mutation backup, and session handoff).
+> **Governance**: Always obey `AGENTS.md` and `docs/AI_WORKFLOW_RULES.md` (step-by-step logging, analysis-first gate, local-only Git, on-demand code backup).
+> **CRITICAL EXECUTION GATE**: **NEVER generate or render animations on Step 1.** Always complete **Stage A (Phases 0–2: audio analysis + written breakdown script `analysis.md`)** and present it to the user first. Only proceed to **Stage B (Phases 3–4: animation timeline curation & Remotion rendering)** when the user explicitly requests generating animations!
 
 ---
 
@@ -54,8 +55,12 @@ Consult [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md):
    - **鼓点与节奏 (Drums & Rhythm)**: kick/snare/hi-hat groove, fills, rests, density shift.
    - **乐器拆分与织体 (Stems & Instrumentation)**: track entries/exits, density contrast, isolated highlights.
    - **顶部短评与分镜 (Top Commentary & Widget Plan)**.
+4. **STOP & DELIVER STAGE A**: Present the completed analysis and written script (`songs/<slug>/analysis.md`) to the user, log the milestone in `songs/<slug>/LOG.md` & `worklog/YYYY-MM-DD.md`, and wait for feedback. **Do NOT proceed to Phases 3–4 unless the user explicitly asks to generate animations (or audio clips/SRT).**
 
-### Phase 3: Curate Timeline, Solo Excerpts & Subtitles
+---
+
+### Stage B (On-Demand Only): Phase 3 — Curate Timeline, Solo Excerpts & Subtitles
+*(Run ONLY after the user explicitly asks to generate animations / clips.)*
 1. Populate `songs/<slug>/project.json` (`sections`, `commentary`, `lyrics`, `chords`, `rhythmPatterns`, `audio.audioCues`, `audio.excerpts`) following `docs/DATA_SCHEMA.md` and [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md).
 2. Export isolated / slow-motion 48kHz WAV clips (for Premiere Pro `A2` track):
    ```powershell

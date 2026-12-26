@@ -51,14 +51,18 @@ npm install --prefix renderer
 
 ---
 
-## 快速开始：单曲完整工作流
+## 快速开始：单曲两阶段工作流
 
-### 1. 初始化一首新歌（自动保护原始音频并计算 SHA-256 指纹）
+> **默认执行顺序**：第一步先完成分轨提取、音乐深度分析与讲解文字稿（`songs/<slug>/analysis.md`）；**只有明确需要生成动画时**，再进入后面的切片与 Remotion 动画渲染步骤。
+
+### 阶段 A：音频拆解与文字稿（第一步默认执行）
+
+#### 1. 初始化一首新歌（自动保护原始音频并计算 SHA-256 指纹）
 ```powershell
 uv run python scripts/new_song.py yorushika_demo --title "曲目名" --artist "ヨルシカ" --audio "path/to/song.flac"
 ```
 
-### 2. GPU 6 轨分轨 + 自动音乐特征提取
+#### 2. GPU 6 轨分轨 + 自动音乐特征提取 → 产出分析报告与文字稿（`analysis.md`）
 ```powershell
 # 拆出 vocals / drums / bass / guitar / piano / other + mix_48k.wav（全部 48kHz 适配 Premiere）
 uv run music-analyze separate songs/yorushika_demo --model htdemucs_6s
@@ -68,7 +72,11 @@ uv run music-analyze analyze songs/yorushika_demo --title "曲目名" --artist "
 ```
 > 若某段需要 100% 精准的教材级五线谱，可直接导入外部 MIDI：`uv run music-analyze import-midi songs/yorushika_demo score.mid --track melody`。
 
-### 3. 导出「单独提出 / 慢放」音频切片与剪映 `.srt` 字幕
+---
+
+### 阶段 B：按需生成动画与音频切片（仅在确认需要做动画时执行）
+
+#### 3. 导出「单独提出 / 慢放」音频切片与剪映 `.srt` 字幕
 在 `songs/<slug>/project.json` 中编辑好 `commentary`、`lyrics`、`audio.audioCues`、`audio.excerpts` 后：
 ```powershell
 # 导出 Solo / 0.75x 慢放的 48kHz WAV 切片（放入 Premiere A2 轨道）
@@ -78,7 +86,7 @@ uv run music-analyze extract-clips songs/yorushika_demo
 uv run music-analyze export-srt songs/yorushika_demo
 ```
 
-### 4. Remotion 实时预览与 Premiere 叠加层导出
+#### 4. Remotion 实时预览与 Premiere 叠加层导出
 ```powershell
 # 浏览器里边听原曲边核对卡点（直接挂载当前歌曲 stems 目录，不复制大 WAV）
 npm --prefix renderer run studio -- --public-dir=../songs/yorushika_demo/stems
