@@ -23,8 +23,8 @@ music_analysis/
 ├── renderer/                        # Remotion 动画工程与 Premiere/绿幕渲染预设
 ├── scripts/
 │   ├── new_song.py                  # 新建单曲工作区（只读 raw/ + 指纹 manifest + LOG.md）
-│   └── backup.py                    # 一键轻量化快照备份（backups/*.zip + SHA-256 清单）
-├── songs/                           # 单曲目录（raw/stems/clips/exports 均已 .gitignore 防版权泄露）
+│   └── backup.py                    # 按需手动触发的代码文件快照备份（仅备份代码与 Skill）
+├── songs/                           # 本地单曲目录（所有原曲与分析成果均已 .gitignore，不入 Git）
 ├── worklog/                         # 每日 AI 工程工作日志（YYYY-MM-DD.md）
 ├── handoffs/                        # 跨会话交接单（LATEST_HANDOFF.md + 历史归档）
 ├── backups/                         # 本地快照包存放目录（不入 Git）
@@ -71,9 +71,6 @@ uv run music-analyze analyze songs/yorushika_demo --title "曲目名" --artist "
 ### 3. 导出「单独提出 / 慢放」音频切片与剪映 `.srt` 字幕
 在 `songs/<slug>/project.json` 中编辑好 `commentary`、`lyrics`、`audio.audioCues`、`audio.excerpts` 后：
 ```powershell
-# 修改重要数据前先打快照备份
-uv run python scripts/backup.py --reason "before-render-yorushika_demo"
-
 # 导出 Solo / 0.75x 慢放的 48kHz WAV 切片（放入 Premiere A2 轨道）
 uv run music-analyze extract-clips songs/yorushika_demo
 
@@ -111,4 +108,5 @@ npm --prefix renderer run render:preset -- --project songs/_smoke_demo/project.j
 
 - **每步记录 / 交接 / 备份细则**：详见 [docs/AI_WORKFLOW_RULES.md](./docs/AI_WORKFLOW_RULES.md)。
 - **Premiere Pro & 剪映导入指南**：详见 [docs/PREMIERE_JIANYING_GUIDE.md](./docs/PREMIERE_JIANYING_GUIDE.md)。
-- **版权与 GitHub 分享安全**：`.gitignore` 默认屏蔽全部原始商业音频、分轨 WAV、切片 WAV、渲染视频成品与本地快照 ZIP，确保仓库轻量化且可安全公开分享；仓库内所有脚本与 Skill 均采用纯相对路径。
+- **Git 范围与手动上传**：Git 仓库**仅包含代码工程与 `.agents/skills/music_analysis/` Skill 本体**；`.gitignore` 全局排除 `songs/*`（所有原曲音频、分轨、渲染视频及单曲分析成果均仅存本地不入 Git），且上传 GitHub 一律由仓库维护者手动执行，AI 不自动推送。
+- **按需代码备份**：仅在明确需要备份代码时手动运行 `scripts/backup.py`，仅打包代码与 Skill 文件至 `backups/`。

@@ -23,15 +23,16 @@
 - [ ] 在多首曲目实战后，根据实测调优经验升级 `.agents/skills/music_analysis/` 至成熟版 `v1.0`。
 
 ## 4. 仓库与备份状态
-- **Git 分支 / 标签**: `main` / `v0.1-scaffold`
-- **工作区是否有未提交变更**: 否（所有大文件/媒体均已由 `.gitignore` 严格屏蔽）
-- **最新快照备份**: `backups/backup_*_v0.1-scaffold.zip`
+- **Git 分支 / 范围**: `main`（仅包含 Skill 本体与代码工程；`songs/*` 全部已由 `.gitignore` 屏蔽；上传 GitHub 一律由用户手动执行，AI 严禁自动推送）
+- **工作区是否有未提交变更**: 否
+- **本地备份状态**: `backups/` 保持干净（遵循“仅用户明确要求时才备份仅代码文件”原则）
 
-## 5. 关键环境与参数记录
+## 5. 关键环境与治理约定
 - **GPU**: NVIDIA GeForce RTX 4060 Laptop GPU (8GB VRAM, CUDA 12.9 driver 596.49)
 - **Python**: `.venv` (CPython 3.11.4 via `uv`), `torch 2.7.1+cu126`, `demucs 4.1.0`, `librosa 0.11.0`, `imageio-ffmpeg 0.8.2`
 - **Node / Remotion**: Node `v24.13.1`, Remotion `4.0.x`, Chrome Headless Shell 已缓存至 `renderer/node_modules/.remotion/`
 - **默认导出规格**: 1920×1080, 60fps, 音频 48000Hz 24-bit WAV；Premiere Pro 首选 `prores-alpha` (`ProRes 4444 .mov`)，另支持 `greenscreen` (`#00FF00 .mp4`)、`webm-alpha` 与 `preview`。
+- **关键红线**: 无需因上下文增长主动新开对话；Git 严禁纳入 `songs/*` 任何分析成果与原曲；AI 严禁自动推送 GitHub；仅在用户明确要求时才运行 `scripts/backup.py`（且仅备份代码与 Skill 文件）。
 - **已知环境注意点**:
   - 沙箱环境下 `uv run music-analyze` 的 exe trampoline 可能报路径规范化错，此时可用 `.venv\Scripts\python.exe -m music_analyzer.cli`。
   - Remotion 内置 Windows `ffmpeg.exe` 在 AppContainer 沙箱内可能因 DLL 限制退出，实际编码渲染需正常终端或放行执行；静态帧 `remotion still` 与 `tsc` 可完全在沙箱内离线运行。

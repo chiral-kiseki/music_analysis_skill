@@ -16,12 +16,10 @@ renderer/out/
 renderer/build/
 npm-debug.log*
 
-# === Copyrighted Audio, Stems & Heavy Video Renders (DO NOT PUSH TO GITHUB) ===
-songs/*/raw/
-songs/*/stems/
-songs/*/clips/
-songs/*/exports/
-songs/*/cache/
+# === All Song Workspaces, Raw Audio, Stems, Analysis Outputs & Renders (EXCLUDED FROM GIT) ===
+# Git only tracks code engineering & the music_analysis skill.
+songs/*
+!songs/.gitkeep
 *.mp3
 *.wav
 *.flac

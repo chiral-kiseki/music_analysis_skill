@@ -1,7 +1,8 @@
-"""Snapshot backup utility for lightweight project metadata, code, logs, and song configs.
+"""On-demand code-only backup utility (run ONLY when explicitly requested by the user).
 
-Never archives bulky/copyrighted media (raw audio, stems, video renders, .venv, node_modules).
-Stores timestamped ZIP snapshots with SHA-256 manifest in `backups/`.
+Archives ONLY code engineering files and the workspace Skill into a timestamped ZIP
+under `backups/`. Excludes all song workspaces, analysis outputs, raw/separated audio,
+video renders, logs, handoffs, .venv, and node_modules.
 """
 
 from __future__ import annotations
@@ -19,28 +20,46 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKUPS_DIR = REPO_ROOT / "backups"
 
-# Directories/files to always capture (relative to REPO_ROOT)
-INCLUDE_ROOTS = [
-    "AGENTS.md",
-    "README.md",
+# Strictly code engineering & skill files only (NO songs/, NO media, NO logs)
+INCLUDE_CODE_ROOTS = [
     "pyproject.toml",
-    ".gitignore",
-    "docs",
-    "worklog",
-    "handoffs",
     "scripts",
     "analyzer",
-    ".agents",
     "renderer/package.json",
     "renderer/tsconfig.json",
     "renderer/remotion.config.ts",
     "renderer/scripts",
     "renderer/src",
+    ".agents/skills",
 ]
 
-# Allowed lightweight file suffixes inside songs/<slug>/
-SONG_LIGHT_SUFFIXES = {".json", ".md", ".srt", ".txt", ".mid", ".midi", ".musicxml", ".xml", ".yaml", ".yml"}
-SKIP_DIR_NAMES = {"__pycache__", ".venv", "node_modules", ".remotion", "out", "build", "raw", "stems", "clips", "exports", "cache"}
+CODE_SUFFIXES = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".json",
+    ".toml",
+    ".css",
+    ".md",
+    ".sh",
+    ".ps1",
+}
+
+SKIP_DIR_NAMES = {
+    "__pycache__",
+    ".venv",
+    "node_modules",
+    ".remotion",
+    "out",
+    "build",
+    "songs",
+    "backups",
+    "worklog",
+    "handoffs",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -65,7 +84,7 @@ def get_git_commit() -> str:
         return "unknown"
 
 
-def collect_files() -> list[Path]:
+def collect_code_files() -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
 
@@ -73,37 +92,26 @@ def collect_files() -> list[Path]:
         if not p.exists():
             return
         if p.is_file():
-            if p not in seen:
+            if p not in seen and p.suffix.lower() in CODE_SUFFIXES:
                 seen.add(p)
                 files.append(p)
         elif p.is_dir():
             for child in sorted(p.rglob("*")):
                 if any(part in SKIP_DIR_NAMES for part in child.relative_to(REPO_ROOT).parts):
                     continue
-                if child.is_file() and child not in seen:
+                if child.is_file() and child.suffix.lower() in CODE_SUFFIXES and child not in seen:
                     seen.add(child)
                     files.append(child)
 
-    for rel in INCLUDE_ROOTS:
+    for rel in INCLUDE_CODE_ROOTS:
         add_path(REPO_ROOT / rel)
-
-    songs_dir = REPO_ROOT / "songs"
-    if songs_dir.is_dir():
-        for child in sorted(songs_dir.rglob("*")):
-            rel_parts = child.relative_to(REPO_ROOT).parts
-            if any(part in SKIP_DIR_NAMES for part in rel_parts):
-                continue
-            if child.is_file() and child.suffix.lower() in SONG_LIGHT_SUFFIXES:
-                if child not in seen:
-                    seen.add(child)
-                    files.append(child)
 
     return sorted(files)
 
 
 def sanitize_reason(reason: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", reason.strip()).strip("-")
-    return cleaned[:48] or "snapshot"
+    return cleaned[:48] or "code-backup"
 
 
 def prune_old_backups(keep: int) -> list[str]:
@@ -123,7 +131,7 @@ def create_backup(reason: str, keep: int) -> Path:
     safe_reason = sanitize_reason(reason)
     zip_path = BACKUPS_DIR / f"backup_{ts}_{safe_reason}.zip"
 
-    files = collect_files()
+    files = collect_code_files()
     manifest_entries = []
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for f in files:
@@ -138,6 +146,7 @@ def create_backup(reason: str, keep: int) -> Path:
             )
         manifest = {
             "createdAt": datetime.now(timezone.utc).isoformat(),
+            "scope": "code-and-skill-only",
             "reason": reason,
             "gitCommit": get_git_commit(),
             "fileCount": len(manifest_entries),
@@ -146,15 +155,15 @@ def create_backup(reason: str, keep: int) -> Path:
         zf.writestr("BACKUP_MANIFEST.json", json.dumps(manifest, indent=2, ensure_ascii=False))
 
     removed = prune_old_backups(keep)
-    print(f"[backup] Created: {zip_path.relative_to(REPO_ROOT).as_posix()} ({len(files)} files)")
+    print(f"[backup] Created code-only snapshot: {zip_path.relative_to(REPO_ROOT).as_posix()} ({len(files)} files)")
     if removed:
         print(f"[backup] Pruned {len(removed)} old backup(s): {', '.join(removed)}")
     return zip_path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Create a lightweight metadata & code backup snapshot.")
-    parser.add_argument("--reason", default="manual", help="Short slug describing why this backup was taken.")
+    parser = argparse.ArgumentParser(description="Create an on-demand code-only backup snapshot in backups/.")
+    parser.add_argument("--reason", default="manual", help="Short slug describing why this backup was requested.")
     parser.add_argument("--keep", type=int, default=20, help="Maximum number of recent backup ZIPs to keep.")
     args = parser.parse_args()
     create_backup(reason=args.reason, keep=args.keep)

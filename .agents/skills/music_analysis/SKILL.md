@@ -56,16 +56,12 @@ Consult [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md):
    - **顶部短评与分镜 (Top Commentary & Widget Plan)**.
 
 ### Phase 3: Curate Timeline, Solo Excerpts & Subtitles
-1. Run a snapshot backup before editing curated data:
-   ```powershell
-   uv run python scripts/backup.py --reason "before-curate-<slug>"
-   ```
-2. Populate `songs/<slug>/project.json` (`sections`, `commentary`, `lyrics`, `chords`, `rhythmPatterns`, `audio.audioCues`, `audio.excerpts`) following `docs/DATA_SCHEMA.md` and [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md).
-3. Export isolated / slow-motion 48kHz WAV clips (for Premiere Pro `A2` track):
+1. Populate `songs/<slug>/project.json` (`sections`, `commentary`, `lyrics`, `chords`, `rhythmPatterns`, `audio.audioCues`, `audio.excerpts`) following `docs/DATA_SCHEMA.md` and [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md).
+2. Export isolated / slow-motion 48kHz WAV clips (for Premiere Pro `A2` track):
    ```powershell
    uv run music-analyze extract-clips songs/<slug>
    ```
-4. Export UTF-8 `.srt` subtitles (for Jianying 剪映 / Premiere Pro):
+3. Export UTF-8 `.srt` subtitles (for Jianying 剪映 / Premiere Pro):
    ```powershell
    uv run music-analyze export-srt songs/<slug>
    ```
@@ -90,7 +86,7 @@ Consult [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md):
      npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset greenscreen --out songs/<slug>/exports/v1/overlay_greenscreen.mp4
      ```
 
-### Phase 5: Verification, Logging & Handoff
+### Phase 5: Verification & Logging
 1. Verify outputs visually (frame inspection on representative sections) and verify audio sync + file existence.
 2. Record exact parameters, render paths, and any newly discovered musical/visual lessons in `songs/<slug>/LOG.md` and `worklog/YYYY-MM-DD.md`.
-3. Update `handoffs/LATEST_HANDOFF.md` and create a backup snapshot if deliverables changed.
+3. Never commit `songs/*` to Git, never auto-push to GitHub, and only run `scripts/backup.py` (code-only) when explicitly requested by the user.
