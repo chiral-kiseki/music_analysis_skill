@@ -1,0 +1,23 @@
+{
+  "name": "music-analysis-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remotion-based music breakdown visualization renderer with Premiere Pro Alpha & Green Screen presets",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "render:preset": "node scripts/render-presets.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.290",
+    "@remotion/media-utils": "^4.0.290",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.290",
+    "vexflow": "^4.2.5"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.7.3"
+  }
+}

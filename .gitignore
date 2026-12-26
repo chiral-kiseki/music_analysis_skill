@@ -1,0 +1,53 @@
+# === Python / uv ===
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# === Node / Remotion ===
+.remotion/
+renderer/node_modules/
+renderer/.remotion/
+renderer/out/
+renderer/build/
+npm-debug.log*
+
+# === Copyrighted Audio, Stems & Heavy Video Renders (DO NOT PUSH TO GITHUB) ===
+songs/*/raw/
+songs/*/stems/
+songs/*/clips/
+songs/*/exports/
+songs/*/cache/
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+
+# === Local Backups & Model Weights ===
+backups/*.zip
+backups/*.tar.gz
+*.ckpt
+*.pth
+*.pt
+*.onnx
+.cache/
+
+# === OS & IDE ===
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
