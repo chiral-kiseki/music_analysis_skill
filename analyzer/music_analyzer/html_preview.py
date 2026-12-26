@@ -184,7 +184,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <title>__TITLE__ — 16:9 无边框音画同步测试页</title>
 <style>
   :root {
-    --accent: #ff2a9d;
+    --ui-accent: #38bdf8;
+    --sec-accent: #ff2a9d;
     --cyan: #38bdf8;
     --amber: #f59e0b;
     --violet: #c084fc;
@@ -242,11 +243,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .top-row-meta { display: flex; justify-content: space-between; align-items: flex-start; }
   .sec-badge { display: flex; align-items: center; gap: 16px; }
-  .sec-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--accent); }
+  .sec-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--ui-accent); }
   .sec-info { display: flex; flex-direction: column; gap: 4px; }
   .sec-pill {
     font-size: 13px; font-weight: 800; letter-spacing: 1.2px;
-    color: var(--accent); width: fit-content;
+    color: var(--ui-accent); width: fit-content;
   }
   .sec-name { font-size: 20px; font-weight: 700; color: rgba(255,255,255,0.92); }
 
@@ -256,7 +257,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     padding: 4px 0 4px 16px;
     text-align: right;
   }
-  .proof-label { font-size: 14px; font-weight: 800; color: var(--accent); margin-bottom: 4px; }
+  .proof-label { font-size: 14px; font-weight: 800; color: var(--ui-accent); margin-bottom: 4px; }
   .proof-body { font-size: 16px; color: rgba(255,255,255,0.90); line-height: 1.42; font-weight: 500; }
 
   .hero-wrap { position: absolute; left: 60px; right: 60px; bottom: 12px; text-align: center; }
@@ -298,8 +299,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .beat-pill.now { opacity: 1; transform: translateY(-1px); }
   .beat-pill.now .beat-pill-num { color: #ffffff; }
   .beat-pill.now .beat-pill-bar {
-    width: 28px; background: var(--accent);
-    box-shadow: 0 0 12px var(--accent), 0 0 4px #ffffff;
+    width: 28px; background: var(--ui-accent);
+    box-shadow: 0 0 12px var(--ui-accent), 0 0 4px #ffffff;
   }
 
   /* Visual 16-Step Studio Groove Sequencer (replaces raw ASCII text) */
@@ -335,8 +336,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   /* Active sweeping playhead highlight */
   .rp-step.lit { transform: scale(1.24); }
   .rp-step.lit.hit-x .rp-glyph {
-    background: var(--accent); height: 24px; width: 10px;
-    box-shadow: 0 0 14px var(--accent), 0 0 4px #ffffff;
+    background: var(--ui-accent); height: 24px; width: 10px;
+    box-shadow: 0 0 14px var(--ui-accent), 0 0 4px #ffffff;
   }
   .rp-step.lit.hit-o .rp-glyph {
     background: #ffffff; height: 20px; width: 10px;
@@ -347,8 +348,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     box-shadow: 0 0 16px #fde047, 0 0 5px #ffffff;
   }
   .rp-step.lit.hit-r .rp-glyph {
-    width: 7px; height: 7px; background: var(--accent);
-    box-shadow: 0 0 10px var(--accent);
+    width: 7px; height: 7px; background: var(--ui-accent);
+    box-shadow: 0 0 10px var(--ui-accent);
   }
   .rp-div {
     width: 2px; height: 18px; border-radius: 999px; margin: 0 5px;
@@ -420,7 +421,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .chord-item { text-align: center; transition: transform 0.1s ease; white-space: nowrap; }
   .chord-sym { font-size: 32px; font-weight: 900; color: rgba(255,255,255,0.84); line-height: 1.05; }
   .chord-deg { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.70); margin-top: 2px; }
-  .chord-item.now .chord-sym { font-size: 42px; color: var(--accent); }
+  .chord-item.now .chord-sym { font-size: 42px; color: var(--sec-accent); }
   .chord-item.now .chord-deg { color: #ffffff; }
 
   /* === 3. BOTTOM SAFE BAND (780..1080px, height 300px) — Completely Borderless === */
@@ -496,7 +497,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: #131a2c; color: #fff; border: none;
     border-radius: 7px; padding: 6px 8px; font-size: 13px; font-weight: 700;
   }
-  #scrub { width: 210px; accent-color: #ff2a9d; cursor: pointer; }
+  #scrub { width: 210px; accent-color: #38bdf8; cursor: pointer; }
   .ctrl-hint { color: rgba(255,255,255,0.58); font-size: 12px; }
   #audioStatus { color: #38bdf8; font-weight: 700; max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
@@ -606,7 +607,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="panel">
           <div class="panel-head halo">
             <span>听感空间感 · 声音有多宽、多亮？</span>
-            <span class="mono-readout" id="widthStateTag" style="color:var(--accent);">铺满双耳</span>
+            <span class="mono-readout" id="widthStateTag" style="color:var(--ui-accent);">铺满双耳</span>
           </div>
           <div class="soundbox-rows">
             <div>
@@ -810,7 +811,7 @@ function safeAccentColor(hex) {
 }
 
 // === LEFT-HALF BORDERLESS MULTI-TRACK MIDI TIMELINE (0..960px; RIGHT HALF 100% CLEAR) ===
-function drawTimeline(sec, accent) {
+function drawTimeline(sec) {
   const W = tlCanvas.width;   // 960 (left 50% of 1920px stage)
   const H = tlCanvas.height;  // 372
   tlCtx.clearRect(0, 0, W, H);
@@ -1046,7 +1047,7 @@ function drawTimeline(sec, accent) {
   lineGrad.addColorStop(0.85, "rgba(255,255,255,0.88)");
   lineGrad.addColorStop(1, "rgba(255,255,255,0.22)");
   tlCtx.strokeStyle = lineGrad;
-  tlCtx.shadowColor = accent;
+  tlCtx.shadowColor = "#38bdf8";
   tlCtx.shadowBlur = 10 + pulse * 12;
   tlCtx.lineWidth = 2 + pulse * 0.8;
   tlCtx.beginPath();
@@ -1061,7 +1062,7 @@ function drawTimeline(sec, accent) {
   tlCtx.restore();
 }
 
-function drawLoudnessCanvas(sec, accent) {
+function drawLoudnessCanvas(sec) {
   const w = loudCanvas.width;
   const h = loudCanvas.height;
   loudCtx.clearRect(0, 0, w, h);
@@ -1076,7 +1077,7 @@ function drawLoudnessCanvas(sec, accent) {
     const norm = Math.max(0.04, Math.min(1, (db + 42) / 36));
     const bh = norm * (h - 8);
     const x = i * barW;
-    loudCtx.fillStyle = x <= progX ? (db > -11.2 ? accent : "#38bdf8") : "rgba(255,255,255,0.28)";
+    loudCtx.fillStyle = x <= progX ? (db > -11.2 ? "#f59e0b" : "#38bdf8") : "rgba(255,255,255,0.28)";
     loudCtx.fillRect(x, h - bh - 2, Math.max(1.8, barW - 1.2), bh);
   }
 
@@ -1096,16 +1097,15 @@ function renderFrame(sec) {
   let secIdx = DATA.sections.findIndex((s) => sec >= s.startSec && sec < s.endSec);
   if (secIdx < 0) secIdx = DATA.sections.length - 1;
   const activeSec = DATA.sections[secIdx];
-  const accent = safeAccentColor(activeSec?.accentColor || "#ff2a9d");
-  document.documentElement.style.setProperty("--accent", accent);
+  const secAccent = safeAccentColor(activeSec?.accentColor || "#ff2a9d");
+  // Only the bottom segmented progress bar and active chord symbol change color per section
+  document.documentElement.style.setProperty("--sec-accent", secAccent);
 
   if (activeSec) {
     secNumEl.textContent = String(activeSec.index).padStart(2, "0");
     secTagEl.textContent = activeSec.tag || "段落";
-    secTagEl.style.color = accent;
     secNameEl.textContent = activeSec.name;
     proofLabelEl.textContent = activeSec.proofLabel || "为什么这么好听？";
-    proofLabelEl.style.color = accent;
     proofBodyEl.textContent = activeSec.proofBody || "";
   }
 
@@ -1151,7 +1151,7 @@ function renderFrame(sec) {
     rhythmPatternEl.innerHTML = html;
   }
 
-  drawTimeline(sec, accent);
+  drawTimeline(sec);
 
   const cg = DATA.chordGroups.find((g) => sec >= g.startSec && sec < g.endSec);
   if (cg) {
@@ -1186,27 +1186,27 @@ function renderFrame(sec) {
   const curSideMid = sampleEnv(DATA.envelopes.sideMidDb, sec);
   const curCent = sampleEnv(DATA.envelopes.centroidHz, sec);
 
-  drawLoudnessCanvas(sec, accent);
+  drawLoudnessCanvas(sec);
   liveDbVal.textContent = curDb > -68 ? curDb.toFixed(1) : "-∞";
   vuBarFill.style.width = `${Math.max(2, Math.min(100, ((curDb + 44) / 36) * 100)).toFixed(1)}%`;
-  if (curDb > -10.8) { deltaBadge.textContent = "火力全开"; deltaBadge.style.color = accent; }
-  else if (curDb < -22.0) { deltaBadge.textContent = "极轻放空"; deltaBadge.style.color = "#38bdf8"; }
-  else { deltaBadge.textContent = "克制铺垫"; deltaBadge.style.color = "rgba(255,255,255,0.82)"; }
+  if (curDb > -10.8) { deltaBadge.textContent = "火力全开"; }
+  else if (curDb < -22.0) { deltaBadge.textContent = "极轻放空"; }
+  else { deltaBadge.textContent = "克制铺垫"; }
 
   const tz = activeSec?.tensionZ ?? 0;
-  if (tz >= 0.45) { tensionReadout.textContent = "情绪热度：高潮爆发"; tensionReadout.style.color = accent; }
-  else if (tz <= -0.7) { tensionReadout.textContent = "情绪热度：彻底放空"; tensionReadout.style.color = "#38bdf8"; }
-  else if (tz < -0.1) { tensionReadout.textContent = "情绪热度：压抑克制"; tensionReadout.style.color = "#94a3b8"; }
-  else { tensionReadout.textContent = "情绪热度：加速推高"; tensionReadout.style.color = "#f59e0b"; }
+  if (tz >= 0.45) { tensionReadout.textContent = "情绪热度：高潮爆发"; }
+  else if (tz <= -0.7) { tensionReadout.textContent = "情绪热度：彻底放空"; }
+  else if (tz < -0.1) { tensionReadout.textContent = "情绪热度：压抑克制"; }
+  else { tensionReadout.textContent = "情绪热度：加速推高"; }
 
   const wNorm = Math.max(0.08, Math.min(0.96, (curSideMid + 24) / 16));
   widthCapsule.style.width = `${(wNorm * 100).toFixed(1)}%`;
   if (curSideMid <= -16.5) {
-    widthStateTag.textContent = "收在正中间（紧绷）"; widthStateTag.style.color = "#38bdf8"; widthVal.textContent = "窄如单声道";
+    widthStateTag.textContent = "收在正中间（紧绷）"; widthVal.textContent = "窄如单声道";
   } else if (curSideMid >= -11.0) {
-    widthStateTag.textContent = "瞬间铺满双耳（辽阔）"; widthStateTag.style.color = accent; widthVal.textContent = "立体声全开";
+    widthStateTag.textContent = "瞬间铺满双耳（辽阔）"; widthVal.textContent = "立体声全开";
   } else {
-    widthStateTag.textContent = "正在慢慢打开"; widthStateTag.style.color = "#f59e0b"; widthVal.textContent = "中等宽广";
+    widthStateTag.textContent = "正在慢慢打开"; widthVal.textContent = "中等宽广";
   }
 
   brightFill.style.width = `${Math.max(4, Math.min(100, ((curCent - 600) / 2000) * 100)).toFixed(1)}%`;
