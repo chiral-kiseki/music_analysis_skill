@@ -1,15 +1,14 @@
-"""Self-contained 16:9 HTML5 synchronized Style-A + Full-Width Horizontal Multi-Track Timeline preview generator.
+"""Self-contained 16:9 HTML5 synchronized Style-A + Borderless Full-Width Multi-Track Timeline preview generator.
 
-Features:
-- Full-width (1920px) horizontal scrolling multi-track canvas inspired by DAW / musicology visualizations:
-  * Opaque left side -> smooth mid gradient -> semi-transparent middle-right side
-  * Bar ruler ('小节 11, 12, 13...') + vertical barlines + glowing vertical playhead
-  * Real pitch-tracked horizontal Piano-Roll bars for Vocals & Bass (with attack ticks & active bead)
-  * Organic continuous filled waveform ribbon for Guitar (or Synth/Keys)
-  * 4-sublane horizontal drum dash grid (Hi-Hat / Tom / Snare / Kick)
-- Preserved upper-left beat-sweeping rhythm metronome (`x-ox--x-`) + compact live 4-stem bar
-- Accessible everyday-music-fan copy + synced Chinese/Japanese lyrics + Loudness & Soundbox deck
-- 4 instant background modes: Pure Black, Full Green Screen, Letterbox Black + Green Center, Preview
+Visual design:
+- 100% borderless modules across the entire 1920x1080 canvas (zero card outlines/borders)
+- Full-width horizontal multi-track timeline:
+  * Compact opaque left zone (~0..14%) -> smooth gradient (~14..38%) -> highly transparent mid-right (~38..100%)
+  * Vocals: monophonic pYIN horizontal pitch bars
+  * Guitar: polyphonic CQT horizontal multi-note pitch bars (captures riffs, solos, arpeggios & chord stacks!)
+  * Bass: monophonic pYIN horizontal pitch bars with crisp attack ticks
+  * Drums: 4-sublane horizontal percussion dashes (Hi-Hat / Tom / Snare / Kick)
+- Preserved beat-sweeping rhythm metronome (`x-ox--x-`) + borderless live 4-stem bar + Loudness & Soundbox deck + synced Chinese lyrics
 """
 
 from __future__ import annotations
@@ -44,12 +43,13 @@ def _extract_pitch_bars(
     min_dur: float = 0.08,
     split_onsets: bool = False,
 ) -> list[list[float]]:
-    """Extract horizontal piano-roll bars [startSec, endSec, midi] using pYIN + RMS gating."""
+    """Extract horizontal piano-roll bars [startSec, endSec, midi, intensity] using pYIN + RMS gating."""
     hop = 512
     f0, voiced, prob = librosa.pyin(mono, fmin=fmin, fmax=fmax, sr=sr, hop_length=hop)
     rms = librosa.feature.rms(y=mono, frame_length=1024, hop_length=hop)[0]
     times = librosa.frames_to_time(np.arange(len(f0)), sr=sr, hop_length=hop)
     dbs = 20.0 * np.log10(rms + 1e-12)
+    peak_db = float(np.percentile(dbs, 98)) if len(dbs) else -10.0
 
     onset_times = np.array([])
     if split_onsets:
@@ -69,12 +69,16 @@ def _extract_pitch_bars(
     bars: list[list[float]] = []
     cur_midi: int | None = None
     cur_start = 0.0
+    cur_dbs: list[float] = []
 
     def flush(end_t: float) -> None:
-        nonlocal cur_midi
+        nonlocal cur_midi, cur_dbs
         if cur_midi is not None and (end_t - cur_start) >= min_dur:
-            bars.append([round(cur_start, 3), round(end_t, 3), int(cur_midi)])
+            md = float(np.mean(cur_dbs)) if cur_dbs else db_gate
+            inten = float(np.clip((md - db_gate) / max(6.0, peak_db - db_gate), 0.35, 1.0))
+            bars.append([round(cur_start, 3), round(end_t, 3), int(cur_midi), round(inten, 2)])
         cur_midi = None
+        cur_dbs = []
 
     for i in range(len(f0)):
         t = float(times[i])
@@ -86,27 +90,30 @@ def _extract_pitch_bars(
         if cur_midi is None:
             cur_midi = m
             cur_start = t
+            cur_dbs = [db]
         elif abs(m - cur_midi) >= 1:
             flush(t)
             cur_midi = m
             cur_start = t
+            cur_dbs = [db]
+        else:
+            cur_dbs.append(db)
     if len(times):
         flush(float(times[-1]))
 
-    # Merge tiny micro-glitches of identical MIDI separated by < 0.07s
     merged: list[list[float]] = []
-    for s0, s1, m in bars:
+    for s0, s1, m, inten in bars:
         if merged and merged[-1][2] == m and (s0 - merged[-1][1]) < 0.07:
             merged[-1][1] = s1
+            merged[-1][3] = round(max(merged[-1][3], inten), 2)
         else:
-            merged.append([s0, s1, m])
+            merged.append([s0, s1, m, inten])
 
     if not split_onsets or len(onset_times) == 0:
         return merged
 
-    # Split repeated same-pitch notes at sharp attack onsets (gives crisp bass attack ticks)
     out: list[list[float]] = []
-    for s0, s1, m in merged:
+    for s0, s1, m, inten in merged:
         inner = onset_times[(onset_times > s0 + 0.14) & (onset_times < s1 - 0.10)]
         cuts = [s0]
         for ot in inner:
@@ -116,28 +123,114 @@ def _extract_pitch_bars(
         for k in range(len(cuts) - 1):
             c0, c1 = cuts[k], cuts[k + 1]
             vis_end = max(c0 + 0.06, c1 - 0.025) if k < len(cuts) - 2 else c1
-            out.append([round(c0, 3), round(vis_end, 3), m])
+            out.append([round(c0, 3), round(vis_end, 3), m, inten])
     return out
 
 
-def _extract_ribbon_envelope(mono: np.ndarray, sr: int, hz: int = 20) -> list[float]:
-    """Extract smooth 20Hz normalized amplitude ribbon (0..1) for continuous waveform track (guitar/synth)."""
-    step = int(round(sr / hz))
-    win = int(round(sr * 0.09))
-    n = max(1, int(np.ceil(len(mono) / step)))
-    raw = np.zeros(n, dtype=np.float32)
-    for k in range(n):
-        c = k * step
-        i0, i1 = max(0, c - win // 2), min(len(mono), c + win // 2)
-        if i1 > i0:
-            raw[k] = float(np.sqrt(np.mean(mono[i0:i1] ** 2)))
-    peak = float(np.percentile(raw, 98.5)) if np.max(raw) > 1e-6 else 1.0
-    norm = np.clip(raw / max(peak, 1e-6), 0.0, 1.0)
-    # Gate noise floor below 2.5%
-    norm[norm < 0.025] = 0.0
-    # Gentle perceptual curve so clean verse guitar remains delicately visible while chorus swells thick
-    curved = np.power(norm, 0.68)
-    return [round(float(v), 3) for v in curved]
+def _extract_polyphonic_pitch_bars(
+    mono: np.ndarray,
+    sr: int,
+    min_midi: int = 40,   # E2
+    n_semitones: int = 44, # E2 .. B5
+    max_voices: int = 3,
+    db_gate: float = -42.0,
+    min_dur: float = 0.07,
+) -> list[list[float]]:
+    """Extract crisp polyphonic piano-roll bars [startSec, endSec, midi, intensity] for electric guitar / piano.
+
+    Uses Constant-Q Transform (CQT) with local-peak picking across semitones + onset segmentation so
+    single-note riffs, arpeggios, solos, double-stops, and full chords all display true pitch structure.
+    """
+    hop = 512
+    fmin = float(librosa.midi_to_hz(min_midi))
+    C = np.abs(librosa.cqt(y=mono, sr=sr, hop_length=hop, fmin=fmin, n_bins=n_semitones, bins_per_octave=12))
+    times = librosa.frames_to_time(np.arange(C.shape[1]), sr=sr, hop_length=hop)
+
+    rms = librosa.feature.rms(y=mono, frame_length=1024, hop_length=hop)[0]
+    dbs = 20.0 * np.log10(rms + 1e-12)
+    global_peak = float(np.percentile(C, 99.6)) if C.size else 1.0
+    if global_peak <= 1e-6:
+        return []
+    C_norm = np.clip(C / global_peak, 0.0, 1.0)
+
+    # Detect guitar attack onsets to cleanly articulate repeated strums / funk chops
+    oenv = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
+    omax = float(np.percentile(oenv, 99)) if len(oenv) else 1.0
+    onset_frames: set[int] = set()
+    if omax > 1e-6:
+        oframes = librosa.onset.onset_detect(
+            onset_envelope=oenv / omax,
+            sr=sr,
+            hop_length=hop,
+            delta=0.20,
+            wait=max(2, int(round(0.11 * sr / hop))),
+            units="frames",
+        )
+        onset_frames = set(int(f) for f in oframes)
+
+    # Per-frame local-peak polyphonic selection (up to max_voices prominent distinct semitones)
+    active_map: dict[int, tuple[float, list[float]]] = {}
+    notes: list[list[float]] = []
+
+    def close_voice(midi_note: int, end_t: float) -> None:
+        s0, vals = active_map.pop(midi_note)
+        if end_t - s0 >= min_dur:
+            inten = float(np.clip(np.mean(vals) * 1.15, 0.25, 1.0))
+            notes.append([round(s0, 3), round(end_t, 3), int(midi_note), round(inten, 2)])
+
+    for fi in range(C_norm.shape[1]):
+        t = float(times[fi])
+        db = float(dbs[fi]) if fi < len(dbs) else -80.0
+
+        # If a sharp guitar strum/pick onset occurs, split ongoing notes cleanly
+        if fi in onset_frames and active_map:
+            for m_key in list(active_map.keys()):
+                if t - active_map[m_key][0] >= 0.11:
+                    close_voice(m_key, max(active_map[m_key][0] + 0.06, t - 0.02))
+
+        col = C_norm[:, fi]
+        frame_max = float(np.max(col))
+        chosen: dict[int, float] = {}
+        if db >= db_gate and frame_max >= 0.10:
+            # Find semitone local maxima (avoid smeared adjacent bins)
+            peaks: list[tuple[float, int]] = []
+            for b in range(n_semitones):
+                v = float(col[b])
+                if v < max(0.11, frame_max * 0.44):
+                    continue
+                left_v = float(col[b - 1]) if b > 0 else 0.0
+                right_v = float(col[b + 1]) if b + 1 < n_semitones else 0.0
+                if v >= left_v and v >= right_v:
+                    peaks.append((v, min_midi + b))
+            peaks.sort(reverse=True)
+
+            # Suppress pure octave/fifth overtones slightly if already crowded, keep up to max_voices
+            for v, m in peaks:
+                if len(chosen) >= max_voices:
+                    break
+                # Avoid clustering two notes only 1 semitone apart
+                if any(abs(m - ex) <= 1 for ex in chosen):
+                    continue
+                chosen[m] = v
+
+        # Close voices no longer active
+        for m_key in list(active_map.keys()):
+            if m_key not in chosen:
+                close_voice(m_key, t)
+        # Update or open voices
+        for m_key, v in chosen.items():
+            if m_key in active_map:
+                active_map[m_key][1].append(v)
+            else:
+                active_map[m_key] = (t, [v])
+
+    if len(times):
+        end_all = float(times[-1])
+        for m_key in list(active_map.keys()):
+            close_voice(m_key, end_all)
+
+    notes.sort(key=lambda x: (x[0], x[2]))
+    return notes
 
 
 def _extract_drum_sublanes(drums_mono: np.ndarray, sr: int) -> list[list[float]]:
@@ -178,7 +271,7 @@ def _extract_drum_sublanes(drums_mono: np.ndarray, sr: int) -> list[list[float]]
 
 
 def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
-    """Extract 10Hz envelopes + full-width horizontal multi-track timeline data directly from stems/."""
+    """Extract 10Hz envelopes + full-width multi-track pitched note bars directly from stems/."""
     stems_dir = song_dir / "stems"
     mix_path = stems_dir / "mix_48k.wav"
     if not mix_path.is_file():
@@ -247,8 +340,6 @@ def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
         b1 = max(b0 + 1, min(len(mix_db), int((b + 1) * bin_sz)))
         overview_db.append(round(float(np.max(mix_db[b0:b1])), 1))
 
-    # Build Horizontal Multi-Track Data (Vocals pitch-bars, Guitar/Piano ribbon, Bass pitch-bars, Drums 4-sublane)
-    ribbon_hz = 20
     tracks_data: list[dict[str, Any]] = []
 
     if "vocals" in stem_monos:
@@ -265,25 +356,31 @@ def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
         })
 
     if "guitar" in stem_monos:
+        g_bars = _extract_polyphonic_pitch_bars(stem_monos["guitar"], sr, min_midi=40, n_semitones=44, max_voices=3, db_gate=-42.0, min_dur=0.07)
+        gmids = [b[2] for b in g_bars] or [48, 76]
         tracks_data.append({
             "id": "guitar",
             "label": "电吉他",
-            "kind": "ribbon",
-            "color": "#94a3c8",
-            "activeColor": "#f5b041",
-            "hz": ribbon_hz,
-            "values": _extract_ribbon_envelope(stem_monos["guitar"], sr, hz=ribbon_hz),
+            "kind": "pitch",
+            "poly": True,
+            "color": "#f5b041",
+            "minMidi": int(np.percentile(gmids, 2)) - 2,
+            "maxMidi": int(np.percentile(gmids, 98)) + 2,
+            "notes": g_bars,
         })
 
     if "piano" in stem_monos:
+        p_bars = _extract_polyphonic_pitch_bars(stem_monos["piano"], sr, min_midi=36, n_semitones=52, max_voices=4, db_gate=-44.0, min_dur=0.07)
+        pmids = [b[2] for b in p_bars] or [48, 78]
         tracks_data.append({
             "id": "piano",
             "label": "钢琴 / 键盘",
-            "kind": "ribbon",
-            "color": "#94a3c8",
-            "activeColor": "#fb7185",
-            "hz": ribbon_hz,
-            "values": _extract_ribbon_envelope(stem_monos["piano"], sr, hz=ribbon_hz),
+            "kind": "pitch",
+            "poly": True,
+            "color": "#fb7185",
+            "minMidi": int(np.percentile(pmids, 2)) - 2,
+            "maxMidi": int(np.percentile(pmids, 98)) + 2,
+            "notes": p_bars,
         })
 
     if "bass" in stem_monos:
@@ -293,7 +390,7 @@ def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
             "id": "bass",
             "label": "电贝斯",
             "kind": "pitch",
-            "color": "#f5c26b",
+            "color": "#c084fc",
             "minMidi": int(np.percentile(bmids, 2)) - 2,
             "maxMidi": int(np.percentile(bmids, 98)) + 2,
             "notes": b_bars,
@@ -329,13 +426,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>__TITLE__ — 16:9 音画同步测试页</title>
+<title>__TITLE__ — 16:9 无边框音画同步测试页</title>
 <style>
   :root {
     --accent: #ff2a9d;
     --cyan: #38bdf8;
     --amber: #f59e0b;
-    --violet: #a78bfa;
+    --violet: #c084fc;
     --coral: #fb7185;
     --font-sans: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
@@ -357,7 +454,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     transform-origin: center center; overflow: hidden; background: #000000;
   }
 
-  /* Background modes */
+  /* Background modes (100% borderless everywhere!) */
   #stage.bg-black { background: #000000; }
   #stage.bg-black .top-band, #stage.bg-black .bottom-band, #stage.bg-black .mid-window { background: #000000; }
 
@@ -368,30 +465,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #stage.bg-letterbox-green .top-band, #stage.bg-letterbox-green .bottom-band { background: #000000; }
   #stage.bg-letterbox-green .mid-window { background: #00ff00; }
 
-  /* Solid dark chrome on cards in green modes so zero green bleed inside panels */
-  #stage.bg-green .proof-card, #stage.bg-green .stems-pillbar, #stage.bg-green .panel,
-  #stage.bg-letterbox-green .proof-card, #stage.bg-letterbox-green .stems-pillbar, #stage.bg-letterbox-green .panel {
-    background: #0b101c;
-  }
-
   #stage.bg-preview { background: #080b14; }
   #stage.bg-preview .top-band, #stage.bg-preview .bottom-band { background: #000000; }
   #stage.bg-preview .mid-window {
-    background: radial-gradient(circle at 65% 44%, rgba(56,189,248,0.14), rgba(8,11,20,0.96) 72%);
-    border-top: 1px dashed rgba(255,255,255,0.14);
-    border-bottom: 1px dashed rgba(255,255,255,0.14);
+    background: radial-gradient(circle at 68% 46%, rgba(56,189,248,0.14), rgba(8,11,20,0.96) 74%);
   }
 
   .halo {
     text-shadow:
-      -2px -2px 0 rgba(0,0,0,0.94),
-       2px -2px 0 rgba(0,0,0,0.94),
-      -2px  2px 0 rgba(0,0,0,0.94),
-       2px  2px 0 rgba(0,0,0,0.94),
-       0    4px 16px rgba(0,0,0,0.88);
+      -2px -2px 0 rgba(0,0,0,0.92),
+       2px -2px 0 rgba(0,0,0,0.92),
+      -2px  2px 0 rgba(0,0,0,0.92),
+       2px  2px 0 rgba(0,0,0,0.92),
+       0    3px 14px rgba(0,0,0,0.85);
   }
 
-  /* === 1. TOP SAFE BAND (0..232px) === */
+  /* === 1. TOP SAFE BAND (0..232px) — Completely Borderless === */
   .top-band {
     position: absolute; top: 0; left: 0; width: 1920px; height: 232px;
     padding: 18px 60px 12px;
@@ -399,20 +488,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .top-row-meta { display: flex; justify-content: space-between; align-items: flex-start; }
   .sec-badge { display: flex; align-items: center; gap: 16px; }
   .sec-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--accent); }
-  .sec-info { display: flex; flex-direction: column; gap: 5px; }
+  .sec-info { display: flex; flex-direction: column; gap: 4px; }
   .sec-pill {
-    font-size: 13px; font-weight: 800; letter-spacing: 1px; padding: 3px 12px; border-radius: 999px;
-    border: 1px solid rgba(255,255,255,0.28); background: rgba(12,16,28,0.86); width: fit-content;
+    font-size: 13px; font-weight: 800; letter-spacing: 1.2px;
+    color: var(--accent); width: fit-content;
   }
   .sec-name { font-size: 20px; font-weight: 700; color: rgba(255,255,255,0.92); }
 
+  /* Borderless right explanation block */
   .proof-card {
-    max-width: 520px; background: rgba(10, 14, 24, 0.90);
-    border: 1px solid rgba(255,255,255,0.16); border-top: 3px solid var(--accent);
-    border-radius: 10px; padding: 10px 16px;
+    max-width: 520px; background: transparent;
+    padding: 4px 0 4px 16px;
+    text-align: right;
   }
   .proof-label { font-size: 14px; font-weight: 800; color: var(--accent); margin-bottom: 4px; }
-  .proof-body { font-size: 16px; color: rgba(255,255,255,0.93); line-height: 1.4; font-weight: 500; }
+  .proof-body { font-size: 16px; color: rgba(255,255,255,0.90); line-height: 1.42; font-weight: 500; }
 
   .hero-wrap { position: absolute; left: 60px; right: 60px; bottom: 12px; text-align: center; }
   #heroText { font-size: 52px; font-weight: 900; letter-spacing: 1px; line-height: 1.18; color: #ffffff; }
@@ -422,7 +512,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     position: absolute; top: 232px; left: 0; width: 1920px; height: 548px;
   }
 
-  /* Middle Top Row: Preserved Metronome Rhythm Strip (Left) + Compact Live Stem Status Bar (Right) */
+  /* Middle Top Row: Preserved Borderless Metronome (Left) + Borderless Live Stem Bar (Right) */
   .mid-top-row {
     position: absolute; top: 10px; left: 60px; right: 60px; height: 74px;
     display: flex; justify-content: space-between; align-items: center;
@@ -431,12 +521,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .rhythm-box { display: flex; flex-direction: column; gap: 2px; }
   .rhythm-head { display: flex; align-items: center; gap: 10px; }
   .rhythm-inst { font-size: 22px; font-weight: 900; color: #ffffff; }
-  .rhythm-tag {
-    font-size: 13px; font-weight: 700; padding: 2px 9px; border-radius: 6px;
-    background: #0b101c; border: 1px solid rgba(255,255,255,0.22); color: var(--cyan);
-  }
+  .rhythm-tag { font-size: 14px; font-weight: 800; color: var(--cyan); }
   .beat-dots { display: flex; gap: 6px; margin-left: 6px; }
-  .beat-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,0.2); transition: transform 0.05s ease; }
+  .beat-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,0.22); transition: transform 0.05s ease; }
   .beat-dot.now { background: var(--accent); transform: scale(1.38); box-shadow: 0 0 10px var(--accent); }
   #rhythmPattern {
     font-family: var(--font-mono); font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.1; white-space: pre;
@@ -445,50 +532,62 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .rp-char.lit { color: var(--accent); transform: scale(1.18); }
   .rp-char.div { color: rgba(255,255,255,0.45); }
 
-  /* Compact horizontal "谁在响?" live stem strip on right */
+  /* Borderless compact horizontal "谁在响?" live stem bar */
   .stems-pillbar {
-    display: flex; align-items: center; gap: 12px;
-    background: rgba(10, 14, 24, 0.88); border: 1px solid rgba(255,255,255,0.18);
-    border-radius: 12px; padding: 8px 16px;
+    display: flex; align-items: center; gap: 18px;
+    background: transparent; padding: 6px 0;
   }
-  .stems-pill-title { font-size: 13px; font-weight: 800; color: var(--amber); margin-right: 4px; white-space: nowrap; }
+  .stems-pill-title { font-size: 14px; font-weight: 800; color: var(--amber); white-space: nowrap; }
   .stem-chip {
-    display: flex; align-items: center; gap: 7px; padding: 5px 10px;
-    border-radius: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
-    transition: opacity 0.08s linear;
+    display: flex; align-items: center; gap: 7px; padding: 2px 0;
+    background: transparent; transition: opacity 0.08s linear;
   }
-  .stem-chip.muted { opacity: 0.42; border-color: rgba(251,113,133,0.45); }
+  .stem-chip.muted { opacity: 0.42; }
   .stem-chip-dot { width: 8px; height: 8px; border-radius: 50%; }
-  .stem-chip-name { font-size: 14px; font-weight: 800; white-space: nowrap; }
-  .stem-chip-bar { width: 48px; height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .stem-chip-name { font-size: 15px; font-weight: 800; white-space: nowrap; }
+  .stem-chip-bar { width: 52px; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.18); overflow: hidden; }
   .stem-chip-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.05s linear; }
-  .stem-chip-tag { font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.85); min-width: 28px; text-align: right; }
+  .stem-chip-tag { font-size: 12px; font-weight: 800; color: rgba(255,255,255,0.88); min-width: 26px; text-align: right; }
   .stem-chip.muted .stem-chip-tag { color: #fb7185; }
 
-  /* === FULL-WIDTH HORIZONTAL MULTI-TRACK TIMELINE (Left Opaque -> Smooth Gradient -> Mid-Right Semi-Transparent!) === */
+  /* === FULL-WIDTH BORDERLESS MULTI-TRACK TIMELINE ===
+     Compact Left Opaque (0..14%) -> Smooth Gradient (14..38%) -> Highly Transparent Mid-Right (38..100%)! */
   .timeline-band {
     position: absolute;
-    top: 92px; left: 0; width: 1920px; height: 374px;
-    /* Left 0..34% fully opaque dark backdrop -> smooth gradient 34..62% -> semi-transparent 62..100% */
+    top: 90px; left: 0; width: 1920px; height: 378px;
     background: linear-gradient(
       90deg,
-      rgba(9, 13, 22, 1.0) 0%,
-      rgba(9, 13, 22, 0.98) 32%,
-      rgba(9, 13, 22, 0.62) 56%,
-      rgba(9, 13, 22, 0.34) 82%,
-      rgba(9, 13, 22, 0.24) 100%
+      rgba(9, 13, 22, 0.98) 0%,
+      rgba(9, 13, 22, 0.96) 13%,
+      rgba(9, 13, 22, 0.50) 26%,
+      rgba(9, 13, 22, 0.16) 44%,
+      rgba(9, 13, 22, 0.05) 68%,
+      rgba(9, 13, 22, 0.00) 100%
     );
-    border-top: 1px solid rgba(255,255,255,0.10);
-    border-bottom: 1px solid rgba(255,255,255,0.10);
     overflow: hidden;
   }
 
-  /* Soft CSS horizontal opacity mask on the track canvas itself:
-     Left (0..42%) 100% opaque -> smooth gradient (42..64%) -> Mid-Right (64..100%) 52% semi-transparent! */
+  /* Canvas opacity gradient: opaque on left (0..18%) -> smooth ramp (18..48%) -> airy transparent right (48..100%) */
   #timelineCanvas {
-    width: 1920px; height: 374px; display: block;
-    -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 38%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.46) 82%, rgba(0,0,0,0.36) 100%);
-    mask-image: linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 38%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.46) 82%, rgba(0,0,0,0.36) 100%);
+    width: 1920px; height: 378px; display: block;
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      rgba(0,0,0,1.0) 0%,
+      rgba(0,0,0,1.0) 16%,
+      rgba(0,0,0,0.86) 28%,
+      rgba(0,0,0,0.46) 48%,
+      rgba(0,0,0,0.28) 76%,
+      rgba(0,0,0,0.20) 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      rgba(0,0,0,1.0) 0%,
+      rgba(0,0,0,1.0) 16%,
+      rgba(0,0,0,0.86) 28%,
+      rgba(0,0,0,0.46) 48%,
+      rgba(0,0,0,0.28) 76%,
+      rgba(0,0,0,0.20) 100%
+    );
   }
 
   /* Lower-Center of Middle Window: Beat-Highlighted Chord Strip */
@@ -498,83 +597,83 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     padding: 2px 20px; white-space: nowrap; z-index: 4;
   }
   .chord-item { text-align: center; transition: transform 0.1s ease; white-space: nowrap; }
-  .chord-sym { font-size: 32px; font-weight: 900; color: rgba(255,255,255,0.82); line-height: 1.05; }
-  .chord-deg { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.66); margin-top: 2px; }
+  .chord-sym { font-size: 32px; font-weight: 900; color: rgba(255,255,255,0.84); line-height: 1.05; }
+  .chord-deg { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.70); margin-top: 2px; }
   .chord-item.now .chord-sym { font-size: 42px; color: var(--accent); }
   .chord-item.now .chord-deg { color: #ffffff; }
 
-  /* === 3. BOTTOM SAFE BAND (780..1080px, height 300px) === */
+  /* === 3. BOTTOM SAFE BAND (780..1080px, height 300px) — Completely Borderless === */
   .bottom-band {
     position: absolute; top: 780px; left: 0; width: 1920px; height: 300px;
     padding: 12px 60px 14px;
     display: flex; flex-direction: column; justify-content: space-between;
   }
-  .telemetry-deck { display: grid; grid-template-columns: 1.65fr 1fr; gap: 22px; height: 132px; }
+  .telemetry-deck { display: grid; grid-template-columns: 1.65fr 1fr; gap: 36px; height: 132px; }
   .panel {
-    background: rgba(10, 14, 24, 0.90); border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 12px; padding: 10px 16px; display: flex; flex-direction: column; justify-content: space-between;
+    background: transparent;
+    padding: 6px 0;
+    display: flex; flex-direction: column; justify-content: space-between;
   }
   .panel-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 800; color: rgba(255,255,255,0.88); }
   .mono-readout { font-family: var(--font-mono); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 
-  .loudness-body { display: flex; gap: 14px; align-items: center; height: 84px; }
-  #loudnessCanvas { flex: 1; height: 78px; display: block; border-radius: 6px; background: rgba(255,255,255,0.03); }
+  .loudness-body { display: flex; gap: 16px; align-items: center; height: 86px; }
+  #loudnessCanvas { flex: 1; height: 80px; display: block; background: transparent; }
   .vu-meter { width: 118px; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
   #liveDbVal { font-family: var(--font-mono); font-size: 27px; font-weight: 900; line-height: 1; color: var(--amber); font-variant-numeric: tabular-nums; }
-  .vu-bar-bg { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .vu-bar-bg { width: 100%; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; }
   #vuBarFill { height: 100%; width: 50%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #f59e0b, #ff2a9d); }
-  #deltaBadge { font-size: 12px; font-weight: 800; color: rgba(255,255,255,0.78); }
+  #deltaBadge { font-size: 12px; font-weight: 800; color: rgba(255,255,255,0.82); }
 
   .soundbox-rows { display: flex; flex-direction: column; gap: 10px; justify-content: center; flex: 1; }
-  .sb-row-top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; color: rgba(255,255,255,0.84); font-weight: 700; }
+  .sb-row-top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; color: rgba(255,255,255,0.88); font-weight: 700; }
   .width-rail {
-    position: relative; width: 100%; height: 21px; border-radius: 999px;
-    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); overflow: hidden;
+    position: relative; width: 100%; height: 20px; border-radius: 999px;
+    background: rgba(255,255,255,0.14); overflow: hidden;
   }
   .width-center-tick { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,0.35); transform: translateX(-50%); }
   #widthCapsule {
     position: absolute; top: 3px; bottom: 3px; left: 50%; width: 14%; transform: translateX(-50%);
     border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #ff2a9d, #38bdf8);
-    box-shadow: 0 0 14px rgba(56,189,248,0.65); transition: width 0.06s linear;
+    box-shadow: 0 0 12px rgba(56,189,248,0.6); transition: width 0.06s linear;
   }
   .width-labels {
     position: absolute; inset: 0; display: flex; justify-content: space-between; align-items: center;
-    padding: 0 10px; font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.6); pointer-events: none;
+    padding: 0 10px; font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.68); pointer-events: none;
   }
 
-  .height-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: center; }
-  .mini-bar-bg { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+  .height-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: center; }
+  .mini-bar-bg { width: 100%; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; }
   #brightFill { height: 100%; width: 50%; border-radius: 999px; background: linear-gradient(90deg, #6366f1, #38bdf8, #fde047); }
-  #vocalFill { height: 100%; width: 30%; border-radius: 999px; background: linear-gradient(90deg, #a78bfa, #ff2a9d); }
+  #vocalFill { height: 100%; width: 30%; border-radius: 999px; background: linear-gradient(90deg, #c084fc, #ff2a9d); }
 
   .sub-line { text-align: center; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   #subText { font-size: 36px; font-weight: 700; color: #ffffff; letter-spacing: 1px; line-height: 1.2; }
-  #subNote { font-size: 15px; font-weight: 500; color: rgba(255,255,255,0.68); letter-spacing: 0.5px; }
+  #subNote { font-size: 15px; font-weight: 500; color: rgba(255,255,255,0.74); letter-spacing: 0.5px; }
 
   .footer-wrap { display: flex; flex-direction: column; gap: 7px; }
-  .seg-bar { position: relative; width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.14); display: flex; gap: 3px; cursor: pointer; }
+  .seg-bar { position: relative; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.16); display: flex; gap: 3px; cursor: pointer; }
   .seg-chunk { height: 100%; border-radius: 3px; transition: opacity 0.15s; }
-  #playDot { position: absolute; top: -4px; left: 0%; width: 15px; height: 15px; border-radius: 50%; background: #ffffff; transform: translateX(-50%); box-shadow: 0 0 12px #ffffff; pointer-events: none; }
-  .footer-meta { display: flex; justify-content: space-between; align-items: center; font-size: 16px; color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums; }
+  #playDot { position: absolute; top: -4px; left: 0%; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; transform: translateX(-50%); box-shadow: 0 0 12px #ffffff; pointer-events: none; }
+  .footer-meta { display: flex; justify-content: space-between; align-items: center; font-size: 16px; color: rgba(255,255,255,0.85); font-variant-numeric: tabular-nums; }
 
-  /* Floating Control Bar (Press H to hide) */
+  /* Floating Control Bar (Press H to hide; outside video content) */
   #controls {
     position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
     z-index: 999; background: rgba(12, 16, 28, 0.94); backdrop-filter: blur(10px);
-    border: 1px solid rgba(255,255,255,0.2); border-radius: 12px;
-    padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    border-radius: 12px; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
     max-width: 96vw; box-shadow: 0 10px 30px rgba(0,0,0,0.6); font-size: 13px;
   }
   #controls.hidden { display: none; }
   .btn {
-    background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2);
-    border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 13px; font-weight: 700; font-family: var(--font-sans);
+    background: rgba(255,255,255,0.12); color: #fff; border: none;
+    border-radius: 7px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 700; font-family: var(--font-sans);
   }
-  .btn:hover { background: rgba(255,255,255,0.2); }
-  .btn.primary { background: #38bdf8; border-color: #38bdf8; color: #04101d; }
+  .btn:hover { background: rgba(255,255,255,0.22); }
+  .btn.primary { background: #38bdf8; color: #04101d; }
   select.ctrl-select {
-    background: #131a2c; color: #fff; border: 1px solid rgba(255,255,255,0.24);
-    border-radius: 7px; padding: 5px 8px; font-size: 13px; font-weight: 700;
+    background: #131a2c; color: #fff; border: none;
+    border-radius: 7px; padding: 6px 8px; font-size: 13px; font-weight: 700;
   }
   #scrub { width: 210px; accent-color: #ff2a9d; cursor: pointer; }
   .ctrl-hint { color: rgba(255,255,255,0.58); font-size: 12px; }
@@ -619,13 +718,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="sec-badge">
           <div class="sec-num halo" id="secNum">01</div>
           <div class="sec-info">
-            <div class="sec-pill" id="secTag">开场</div>
+            <div class="sec-pill halo" id="secTag">开场</div>
             <div class="sec-name halo" id="secName">Intro</div>
           </div>
         </div>
         <div class="proof-card" id="proofCard">
-          <div class="proof-label" id="proofLabel">为什么这么好听？</div>
-          <div class="proof-body" id="proofBody">准备就绪</div>
+          <div class="proof-label halo" id="proofLabel">为什么这么好听？</div>
+          <div class="proof-body halo" id="proofBody">准备就绪</div>
         </div>
       </div>
       <div class="hero-wrap">
@@ -635,12 +734,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     <!-- 2. MIDDLE 2.35:1 CINEMA WINDOW -->
     <div class="mid-window">
-      <!-- Top Row: Preserved Metronome Rhythm Strip (Left) + Compact Live Stem Bar (Right) -->
       <div class="mid-top-row">
         <div class="rhythm-box">
           <div class="rhythm-head">
             <span class="rhythm-inst halo" id="rhythmInst">节奏型</span>
-            <span class="rhythm-tag" id="rhythmTag">节拍步进</span>
+            <span class="rhythm-tag halo" id="rhythmTag">节拍步进</span>
             <div class="beat-dots" id="beatDots">
               <span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span>
             </div>
@@ -649,16 +747,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
 
         <div class="stems-pillbar" id="stemsPillbar">
-          <span class="stems-pill-title" id="stemsCount">在响 0/4</span>
+          <span class="stems-pill-title halo" id="stemsCount">在响 0/4</span>
         </div>
       </div>
 
-      <!-- Full-Width Horizontal Multi-Track Timeline (Left Opaque -> Smooth Gradient -> Mid-Right Semi-Transparent) -->
+      <!-- Borderless Full-Width Horizontal Multi-Track Timeline -->
       <div class="timeline-band">
-        <canvas id="timelineCanvas" width="1920" height="374"></canvas>
+        <canvas id="timelineCanvas" width="1920" height="378"></canvas>
       </div>
 
-      <!-- Lower-Center: Beat-Highlighted Chord Strip -->
       <div class="chord-strip" id="chordStrip"></div>
     </div>
 
@@ -666,15 +763,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="bottom-band">
       <div class="telemetry-deck">
         <div class="panel">
-          <div class="panel-head">
+          <div class="panel-head halo">
             <span>全曲音量起伏 · 哪里轻轻铺垫，哪里彻底炸开</span>
             <span class="mono-readout" id="tensionReadout" style="color:var(--cyan);">情绪热度：蓄力中</span>
           </div>
           <div class="loudness-body">
-            <canvas id="loudnessCanvas" width="960" height="78"></canvas>
-            <div class="vu-meter">
+            <canvas id="loudnessCanvas" width="960" height="80"></canvas>
+            <div class="vu-meter halo">
               <div id="liveDbVal">-12.0</div>
-              <div style="font-size:11px; color:rgba(255,255,255,0.6); font-family:var(--font-mono);">实时音量 dB</div>
+              <div style="font-size:11px; color:rgba(255,255,255,0.68); font-family:var(--font-mono);">实时音量 dB</div>
               <div class="vu-bar-bg"><div id="vuBarFill"></div></div>
               <div id="deltaBadge">平稳推进</div>
             </div>
@@ -682,13 +779,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
 
         <div class="panel">
-          <div class="panel-head">
+          <div class="panel-head halo">
             <span>听感空间感 · 声音有多宽、多亮？</span>
             <span class="mono-readout" id="widthStateTag" style="color:var(--accent);">铺满双耳</span>
           </div>
           <div class="soundbox-rows">
             <div>
-              <div class="sb-row-top">
+              <div class="sb-row-top halo">
                 <span>声音包裹宽度</span>
                 <span class="mono-readout" id="widthVal">左右铺开</span>
               </div>
@@ -700,14 +797,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             </div>
             <div class="height-grid">
               <div>
-                <div class="sb-row-top">
+                <div class="sb-row-top halo">
                   <span>音色明暗</span>
                   <span class="mono-readout" id="brightVal">明亮透彻</span>
                 </div>
                 <div class="mini-bar-bg"><div id="brightFill"></div></div>
               </div>
               <div>
-                <div class="sb-row-top">
+                <div class="sb-row-top halo">
                   <span>主唱音高</span>
                   <span class="mono-readout" id="vocalVal">—</span>
                 </div>
@@ -741,7 +838,7 @@ const DATA = __PAYLOAD_JSON__;
 const STEM_LABELS = {
   vocals: { label: "人声", color: "#ff5fa2" },
   guitar: { label: "吉他", color: "#f5b041" },
-  bass:   { label: "贝斯", color: "#f5c26b" },
+  bass:   { label: "贝斯", color: "#c084fc" },
   drums:  { label: "鼓组", color: "#38bdf8" },
   piano:  { label: "钢琴", color: "#fb7185" },
   other:  { label: "其他", color: "#94a3b8" },
@@ -766,7 +863,6 @@ const secTagEl = document.getElementById("secTag");
 const secNameEl = document.getElementById("secName");
 const proofLabelEl = document.getElementById("proofLabel");
 const proofBodyEl = document.getElementById("proofBody");
-const proofCardEl = document.getElementById("proofCard");
 const heroTextEl = document.getElementById("heroText");
 const rhythmInstEl = document.getElementById("rhythmInst");
 const rhythmTagEl = document.getElementById("rhythmTag");
@@ -819,7 +915,6 @@ function fitStage() {
 window.addEventListener("resize", fitStage);
 fitStage();
 
-// Build compact horizontal Stem Chips once
 const stemDom = {};
 const displayOrder = ["vocals", "guitar", "bass", "drums", "piano", "other"].filter((s) =>
   DATA.envelopes.activeStems.includes(s)
@@ -827,7 +922,7 @@ const displayOrder = ["vocals", "guitar", "bass", "drums", "piano", "other"].fil
 for (const s of displayOrder) {
   const info = STEM_LABELS[s] || { label: s, color: "#38bdf8" };
   const chip = document.createElement("div");
-  chip.className = "stem-chip";
+  chip.className = "stem-chip halo";
   chip.innerHTML = `
     <span class="stem-chip-dot" style="background:${info.color}"></span>
     <span class="stem-chip-name">${info.label}</span>
@@ -889,33 +984,32 @@ function safeAccentColor(hex) {
   return hex || "#ff2a9d";
 }
 
-// === FULL-WIDTH HORIZONTAL MULTI-TRACK TIMELINE (Reference Style) ===
+// === FULL-WIDTH BORDERLESS MULTI-TRACK TIMELINE ===
 function drawTimeline(sec, accent) {
   const W = tlCanvas.width;   // 1920
-  const H = tlCanvas.height;  // 374
+  const H = tlCanvas.height;  // 378
   tlCtx.clearRect(0, 0, W, H);
 
-  const labelW = 186;
+  const labelW = 176;
   const headerH = 34;
   const rightPad = 24;
   const plotW = W - labelW - rightPad;
 
-  // Vertical playhead sits right around 38% (exact boundary between opaque-left & gradient->semi-transparent-right!)
-  const playheadX = labelW + plotW * 0.34;
+  // Playhead shifted left into the bright zone (~27% of screen) so mid-right is airy & transparent
+  const playheadX = labelW + plotW * 0.23;
   const beatDur = 60 / BPM;
   const barDur = beatDur * 4;
-  // Show ~3.4 bars across the full screen (~5.7 seconds), super readable & fluid
-  const pxPerBar = plotW / 3.45;
+  const pxPerBar = plotW / 3.6;
   const pxPerSec = pxPerBar / barDur;
   const minSec = sec - (playheadX - labelW) / pxPerSec - 0.5;
   const maxSec = sec + (W - playheadX) / pxPerSec + 0.5;
 
-  // 1. Measure Ruler ("小节") & Vertical Barlines
-  tlCtx.fillStyle = "rgba(255,255,255,0.52)";
+  // 1. Measure Ruler ("小节") & Subtle Vertical Barlines
+  tlCtx.fillStyle = "rgba(255,255,255,0.58)";
   tlCtx.font = "700 14px 'Microsoft YaHei', 'PingFang SC', sans-serif";
   tlCtx.textAlign = "right";
   tlCtx.textBaseline = "middle";
-  tlCtx.fillText("小节", labelW - 26, headerH / 2 + 2);
+  tlCtx.fillText("小节", labelW - 24, headerH / 2 + 2);
 
   const firstBar = Math.max(1, Math.floor((minSec - BEAT_OFFSET) / barDur) + 1);
   const lastBar = Math.max(firstBar, Math.ceil((maxSec - BEAT_OFFSET) / barDur) + 1);
@@ -925,7 +1019,6 @@ function drawTimeline(sec, accent) {
     const x = playheadX + (bt - sec) * pxPerSec;
     if (x < labelW || x > W - rightPad) continue;
 
-    // Subtle full-height vertical barline
     tlCtx.strokeStyle = "rgba(255,255,255,0.10)";
     tlCtx.lineWidth = 1;
     tlCtx.beginPath();
@@ -933,17 +1026,16 @@ function drawTimeline(sec, accent) {
     tlCtx.lineTo(x, H - 6);
     tlCtx.stroke();
 
-    // Bar number at top
-    tlCtx.fillStyle = x <= playheadX ? "rgba(255,255,255,0.72)" : "rgba(255,255,255,0.38)";
+    tlCtx.fillStyle = x <= playheadX ? "rgba(255,255,255,0.80)" : "rgba(255,255,255,0.44)";
     tlCtx.font = "700 14px 'JetBrains Mono', Consolas, monospace";
     tlCtx.textAlign = "left";
     tlCtx.fillText(String(b), x + 6, headerH / 2 + 2);
   }
 
-  // 2. Allocate vertical band heights proportionally per track type
-  const weights = TRACKS.map((tr) => (tr.kind === "drums" ? 1.25 : tr.kind === "pitch" ? 1.05 : 0.85));
+  // 2. Track Rows
+  const weights = TRACKS.map((tr) => (tr.kind === "drums" ? 1.15 : tr.poly ? 1.2 : 0.95));
   const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-  const availH = H - headerH - 12;
+  const availH = H - headerH - 10;
 
   let curY = headerH + 4;
   for (let tIdx = 0; tIdx < TRACKS.length; tIdx++) {
@@ -954,9 +1046,8 @@ function drawTimeline(sec, accent) {
     const bandBot = bandTop + bandH;
     curY += bandH;
 
-    // Track divider
     if (tIdx > 0) {
-      tlCtx.strokeStyle = "rgba(255,255,255,0.08)";
+      tlCtx.strokeStyle = "rgba(255,255,255,0.07)";
       tlCtx.lineWidth = 1;
       tlCtx.beginPath();
       tlCtx.moveTo(labelW, bandTop);
@@ -964,88 +1055,30 @@ function drawTimeline(sec, accent) {
       tlCtx.stroke();
     }
 
-    // Check whether track is currently active (for dim/lit label)
     const sDb = DATA.envelopes.stemsDb[tr.id] ? sampleEnv(DATA.envelopes.stemsDb[tr.id], sec) : -75;
     const isTrackSilent = sDb <= -48;
 
-    // Left Track Label (opaque zone)
+    // Left Track Label (sits cleanly inside compact opaque left zone)
     tlCtx.save();
-    tlCtx.fillStyle = isTrackSilent ? "rgba(255,255,255,0.34)" : (tr.activeColor || tr.color);
+    tlCtx.fillStyle = isTrackSilent ? "rgba(255,255,255,0.34)" : tr.color;
     tlCtx.font = "800 18px 'Microsoft YaHei', 'PingFang SC', sans-serif";
     tlCtx.textAlign = "right";
     tlCtx.textBaseline = "middle";
-    tlCtx.fillText(tr.label, labelW - 26, bandMid);
+    tlCtx.fillText(tr.label, labelW - 24, bandMid);
     if (isTrackSilent) {
-      tlCtx.fillStyle = "rgba(251,113,133,0.75)";
+      tlCtx.fillStyle = "rgba(251,113,133,0.78)";
       tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
-      tlCtx.fillText("静音", labelW - 26, bandMid + 17);
+      tlCtx.fillText("静音", labelW - 24, bandMid + 17);
     }
     tlCtx.restore();
 
-    // Clip drawing to timeline plot area
     tlCtx.save();
     tlCtx.beginPath();
     tlCtx.rect(labelW, bandTop, plotW, bandH);
     tlCtx.clip();
 
-    // === TRACK KIND A: CONTINUOUS FILLED WAVEFORM RIBBON (Guitar / Synth) ===
-    if (tr.kind === "ribbon") {
-      const vals = tr.values || [];
-      const rHz = tr.hz || 20;
-      const maxHalfH = bandH * 0.38;
-
-      const drawRibbonRange = (xFrom, xTo, fillStyle) => {
-        tlCtx.save();
-        tlCtx.beginPath();
-        tlCtx.rect(xFrom, bandTop, xTo - xFrom, bandH);
-        tlCtx.clip();
-
-        tlCtx.beginPath();
-        const stepPx = 4;
-        let first = true;
-        for (let x = labelW; x <= W - rightPad; x += stepPx) {
-          const ts = sec + (x - playheadX) / pxPerSec;
-          const idx = Math.round(ts * rHz);
-          const v = idx >= 0 && idx < vals.length ? vals[idx] : 0;
-          const y = bandMid - v * maxHalfH;
-          if (first) { tlCtx.moveTo(x, y); first = false; }
-          else tlCtx.lineTo(x, y);
-        }
-        for (let x = W - rightPad; x >= labelW; x -= stepPx) {
-          const ts = sec + (x - playheadX) / pxPerSec;
-          const idx = Math.round(ts * rHz);
-          const v = idx >= 0 && idx < vals.length ? vals[idx] : 0;
-          const y = bandMid + v * maxHalfH;
-          tlCtx.lineTo(x, y);
-        }
-        tlCtx.closePath();
-        tlCtx.fillStyle = fillStyle;
-        tlCtx.fill();
-        tlCtx.restore();
-      };
-
-      // Played side (left of playhead): vivid warm amber/gold
-      drawRibbonRange(labelW, playheadX, "rgba(245, 176, 65, 0.72)");
-      // Upcoming side (right of playhead): cool translucent slate-blue (exact reference feel!)
-      drawRibbonRange(playheadX, W - rightPad, "rgba(148, 163, 200, 0.48)");
-
-      // Glowing contact bead on playhead if sounding
-      const curIdx = Math.round(sec * rHz);
-      const curV = curIdx >= 0 && curIdx < vals.length ? vals[curIdx] : 0;
-      if (curV > 0.08) {
-        tlCtx.fillStyle = "#ffffff";
-        tlCtx.shadowColor = tr.activeColor || "#f5b041";
-        tlCtx.shadowBlur = 10;
-        tlCtx.beginPath();
-        tlCtx.arc(playheadX, bandMid, 4.5, 0, Math.PI * 2);
-        tlCtx.fill();
-        tlCtx.shadowBlur = 0;
-      }
-    }
-
-    // === TRACK KIND B: PITCH-TRACKED PIANO-ROLL HORIZONTAL BARS (Vocals & Bass) ===
-    else if (tr.kind === "pitch") {
-      // Subtle horizontal pitch guide lines
+    // === MONOPHONIC OR POLYPHONIC PITCH PIANO-ROLL HORIZONTAL BARS (Vocals, Guitar, Bass, Piano) ===
+    if (tr.kind === "pitch") {
       tlCtx.strokeStyle = "rgba(255,255,255,0.05)";
       tlCtx.lineWidth = 1;
       for (const f of [0.25, 0.5, 0.75]) {
@@ -1057,10 +1090,9 @@ function drawTimeline(sec, accent) {
 
       const notes = tr.notes || [];
       const minM = tr.minMidi ?? 40;
-      const maxM = Math.max(minM + 6, tr.maxMidi ?? 72);
-      const padV = 12;
+      const maxM = Math.max(minM + 6, tr.maxMidi ?? 76);
+      const padV = 10;
 
-      // Binary search first visible note
       let lo = 0, hi = notes.length - 1, sIdx = notes.length;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
@@ -1069,7 +1101,7 @@ function drawTimeline(sec, accent) {
       }
 
       for (let k = sIdx; k < notes.length; k++) {
-        const [n0, n1, midi] = notes[k];
+        const [n0, n1, midi, inten = 0.8] = notes[k];
         if (n0 > maxSec) break;
         const x0 = playheadX + (n0 - sec) * pxPerSec;
         const x1 = playheadX + (n1 - sec) * pxPerSec;
@@ -1079,50 +1111,48 @@ function drawTimeline(sec, accent) {
 
         const isActive = sec >= n0 && sec <= n1;
         const isPast = n1 < sec;
+        const thickness = tr.poly ? (3.0 + inten * 1.8) : 4.4;
 
-        // Draw note horizontal bar (split bright/dim right at playhead if currently crossing!)
         if (isActive) {
-          // Played portion bright + glow
           tlCtx.save();
           tlCtx.fillStyle = tr.color;
           tlCtx.shadowColor = tr.color;
           tlCtx.shadowBlur = 10;
-          tlCtx.fillRect(x0, y - 2.6, Math.max(2, playheadX - x0), 5.2);
+          tlCtx.fillRect(x0, y - thickness * 0.6, Math.max(2, playheadX - x0), thickness * 1.2);
           tlCtx.restore();
-          // Remaining tail slightly softer
+
           tlCtx.fillStyle = tr.color;
           tlCtx.globalAlpha = 0.45;
-          tlCtx.fillRect(playheadX, y - 2.2, Math.max(0, x1 - playheadX), 4.4);
+          tlCtx.fillRect(playheadX, y - thickness * 0.5, Math.max(0, x1 - playheadX), thickness);
           tlCtx.globalAlpha = 1;
-          // Crisp white glowing bead at playhead intersection (just like reference image!)
+
           tlCtx.save();
           tlCtx.fillStyle = "#ffffff";
           tlCtx.shadowColor = "#ffffff";
           tlCtx.shadowBlur = 10;
           tlCtx.beginPath();
-          tlCtx.arc(playheadX, y, 4.2, 0, Math.PI * 2);
+          tlCtx.arc(playheadX, y, tr.poly ? 3.6 : 4.2, 0, Math.PI * 2);
           tlCtx.fill();
           tlCtx.restore();
         } else {
           tlCtx.fillStyle = tr.color;
-          tlCtx.globalAlpha = isPast ? 0.88 : 0.34;
-          tlCtx.fillRect(x0, y - 2.1, barW, 4.2);
-          // Tiny vertical attack tick at note start (signature detail from reference Bass track!)
-          tlCtx.fillRect(x0, y - 5.5, 1.6, 11);
+          tlCtx.globalAlpha = isPast ? (0.48 + inten * 0.46) : (0.22 + inten * 0.24);
+          tlCtx.fillRect(x0, y - thickness / 2, barW, thickness);
+          // Crisp attack vertical tick (matches reference Bass/Guitar articulation)
+          tlCtx.fillRect(x0, y - thickness - 2, 1.5, thickness * 2 + 4);
           tlCtx.globalAlpha = 1;
         }
       }
     }
 
-    // === TRACK KIND C: 4-SUBLANE HORIZONTAL DRUM DASHES (Hi-Hat / Tom / Snare / Kick) ===
+    // === 4-SUBLANE HORIZONTAL DRUM DASHES ===
     else if (tr.kind === "drums") {
       const subCount = 4;
       const laneColors = tr.laneColors || ["#7dd3fc", "#c4b5fd", "#f8fafc", "#fbbf24"];
       const subLabels = tr.subLabels || ["镲", "嗵", "军", "底"];
-      const padV = 12;
+      const padV = 11;
       const subStep = (bandH - padV * 2) / (subCount - 1);
 
-      // 4 crisp faint horizontal staff lines + subtle micro sub-labels right inside left edge
       for (let li = 0; li < subCount; li++) {
         const y = bandTop + padV + li * subStep;
         tlCtx.strokeStyle = "rgba(255,255,255,0.09)";
@@ -1132,7 +1162,7 @@ function drawTimeline(sec, accent) {
         tlCtx.lineTo(W - rightPad, y);
         tlCtx.stroke();
 
-        tlCtx.fillStyle = "rgba(255,255,255,0.34)";
+        tlCtx.fillStyle = "rgba(255,255,255,0.42)";
         tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
         tlCtx.textAlign = "left";
         tlCtx.textBaseline = "middle";
@@ -1164,7 +1194,7 @@ function drawTimeline(sec, accent) {
           tlCtx.fillRect(x - dashW / 2, y - 3.2, dashW + 4, 6.4);
         } else {
           tlCtx.fillStyle = laneColors[laneIdx];
-          tlCtx.globalAlpha = isPast ? (0.55 + inten * 0.4) : (0.20 + inten * 0.16);
+          tlCtx.globalAlpha = isPast ? (0.55 + inten * 0.4) : (0.24 + inten * 0.22);
           tlCtx.fillRect(x - dashW / 2, y - 2.2, dashW, 4.4);
         }
         tlCtx.restore();
@@ -1174,7 +1204,7 @@ function drawTimeline(sec, accent) {
     tlCtx.restore();
   }
 
-  // 3. Crisp Glowing Vertical White Playhead Line (spanning all tracks with top pinhead)
+  // 3. Glowing Vertical White Playhead
   tlCtx.save();
   tlCtx.strokeStyle = "rgba(255,255,255,0.92)";
   tlCtx.shadowColor = accent;
@@ -1202,24 +1232,13 @@ function drawLoudnessCanvas(sec, accent) {
   const barW = w / n;
   const progX = (sec / DUR) * w;
 
-  loudCtx.strokeStyle = "rgba(255,255,255,0.09)";
-  loudCtx.lineWidth = 1;
-  for (const refDb of [-10, -25]) {
-    const norm = Math.max(0, Math.min(1, (refDb + 42) / 36));
-    const y = h - norm * (h - 10) - 4;
-    loudCtx.beginPath();
-    loudCtx.moveTo(0, y);
-    loudCtx.lineTo(w, y);
-    loudCtx.stroke();
-  }
-
   for (let i = 0; i < n; i++) {
     const db = ov[i];
     const norm = Math.max(0.04, Math.min(1, (db + 42) / 36));
-    const bh = norm * (h - 10);
+    const bh = norm * (h - 8);
     const x = i * barW;
-    loudCtx.fillStyle = x <= progX ? (db > -11.2 ? accent : "#38bdf8") : "rgba(255,255,255,0.22)";
-    loudCtx.fillRect(x, h - bh - 3, Math.max(1.8, barW - 1.2), bh);
+    loudCtx.fillStyle = x <= progX ? (db > -11.2 ? accent : "#38bdf8") : "rgba(255,255,255,0.28)";
+    loudCtx.fillRect(x, h - bh - 2, Math.max(1.8, barW - 1.2), bh);
   }
 
   loudCtx.fillStyle = "#ffffff";
@@ -1245,9 +1264,7 @@ function renderFrame(sec) {
     secNumEl.textContent = String(activeSec.index).padStart(2, "0");
     secTagEl.textContent = activeSec.tag || "段落";
     secTagEl.style.color = accent;
-    secTagEl.style.borderColor = accent + "88";
     secNameEl.textContent = activeSec.name;
-    proofCardEl.style.borderTopColor = accent;
     proofLabelEl.textContent = activeSec.proofLabel || "为什么这么好听？";
     proofLabelEl.style.color = accent;
     proofBodyEl.textContent = activeSec.proofBody || "";
@@ -1260,7 +1277,6 @@ function renderFrame(sec) {
     heroTextEl.textContent = heroText;
   }
 
-  // Synced Chinese/Japanese Lyrics
   const lyric = (DATA.lyrics || []).find((l) => sec >= l.startSec && sec < l.endSec);
   if (lyric) {
     subTextEl.textContent = lyric.zh || lyric.text || "";
@@ -1272,7 +1288,6 @@ function renderFrame(sec) {
     subNoteEl.textContent = "";
   }
 
-  // Preserved Rhythm Metronome Strip
   const rp = DATA.rhythmPatterns.find((p) => sec >= p.startSec && sec < p.endSec) || DATA.rhythmPatterns[0];
   if (rp) {
     rhythmInstEl.textContent = rp.instrument;
@@ -1292,10 +1307,8 @@ function renderFrame(sec) {
     rhythmPatternEl.innerHTML = html;
   }
 
-  // Draw Full-Width Horizontal Multi-Track Timeline
   drawTimeline(sec, accent);
 
-  // Beat-Highlighted Chord Strip
   const cg = DATA.chordGroups.find((g) => sec >= g.startSec && sec < g.endSec);
   if (cg) {
     if (cg.id !== lastChordGroupKey) {
@@ -1313,7 +1326,6 @@ function renderFrame(sec) {
     chordStripEl.innerHTML = "";
   }
 
-  // Live Stem Chips
   let activeCount = 0;
   for (const s of displayOrder) {
     const sDb = sampleEnv(DATA.envelopes.stemsDb[s], sec);
@@ -1326,7 +1338,6 @@ function renderFrame(sec) {
   }
   stemsCountEl.textContent = `在响 ${activeCount}/${displayOrder.length} 件`;
 
-  // Loudness & Soundbox Deck
   const curDb = sampleEnv(DATA.envelopes.mixDb, sec);
   const curSideMid = sampleEnv(DATA.envelopes.sideMidDb, sec);
   const curCent = sampleEnv(DATA.envelopes.centroidHz, sec);
@@ -1336,7 +1347,7 @@ function renderFrame(sec) {
   vuBarFill.style.width = `${Math.max(2, Math.min(100, ((curDb + 44) / 36) * 100)).toFixed(1)}%`;
   if (curDb > -10.8) { deltaBadge.textContent = "火力全开"; deltaBadge.style.color = accent; }
   else if (curDb < -22.0) { deltaBadge.textContent = "极轻放空"; deltaBadge.style.color = "#38bdf8"; }
-  else { deltaBadge.textContent = "克制铺垫"; deltaBadge.style.color = "rgba(255,255,255,0.8)"; }
+  else { deltaBadge.textContent = "克制铺垫"; deltaBadge.style.color = "rgba(255,255,255,0.82)"; }
 
   const tz = activeSec?.tensionZ ?? 0;
   if (tz >= 0.45) { tensionReadout.textContent = "情绪热度：高潮爆发"; tensionReadout.style.color = accent; }
@@ -1464,7 +1475,7 @@ requestAnimationFrame(loop);
 
 
 def build_html_preview(song_dir: Path, cues_path: Path, out_html: Path) -> Path:
-    """Combine real stem pitch bars, waveform ribbons, drum sublanes, 10Hz envelopes & cues into preview.html."""
+    """Combine real polyphonic/monophonic pitch bars, drum sublanes, 10Hz envelopes & cues into preview.html."""
     cues_data = json.loads(cues_path.read_text(encoding="utf-8"))
     envelopes = extract_preview_payload(song_dir, hz=10)
 
