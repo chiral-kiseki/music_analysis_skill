@@ -1,6 +1,14 @@
 # 技术指标实测与论文映射工具箱（Theory-to-MIR Toolkit）
 
-本手册将现代 MIR / 音乐学论文中的抽象指标，映射为本工程 Python 环境（`librosa` / `scipy` / `numpy` / `htdemucs_6s`）可直接计算的实测脚本逻辑，确保每一次分析都**有数据、有分轨证物、可复现**。
+本手册将现代 MIR / 音乐学论文中的抽象指标，映射为本工程 Python CLI（`analyzer/music_analyzer/metrics.py`）可直接一键计算的实测输出 `songs/<slug>/metrics.json`，确保每一次分析都**有数据、有分轨证物、可复现**。
+
+```powershell
+# 一键输出全曲 Soundbox / 切分度 / 人声音域 / 和声张力 / Farbood 张力曲线 + 轻量化分轨试听 MP3
+.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --export-previews
+
+# 确定精确段落边界后，可传入段落 JSON 生成按乐段分组的精准对比表
+.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --bpm 142.2 --sections-json songs/<slug>/sections_windows.json
+```
 
 ---
 

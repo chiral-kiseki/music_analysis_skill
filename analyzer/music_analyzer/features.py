@@ -56,14 +56,36 @@ def estimate_key(mono: np.ndarray, sr: int) -> str:
 
 
 def estimate_tempo_and_offset(mono: np.ndarray, sr: int, bpm_override: float | None = None) -> tuple[float, float]:
-    onset_env = librosa.onset.onset_strength(y=mono, sr=sr)
-    tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr)
-    tempo_val = float(np.atleast_1d(tempo)[0]) if bpm_override is None else float(bpm_override)
-    if tempo_val <= 0:
-        tempo_val = 120.0
-    beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+    """Combine beat_track with long-range 4/8-bar autocorrelation to avoid +-1-3 BPM drift."""
+    onset_env = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=256)
+    tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=256)
+    tempo_bt = float(np.atleast_1d(tempo)[0])
+    if tempo_bt <= 0:
+        tempo_bt = 120.0
+
+    if bpm_override is not None:
+        tempo_val = float(bpm_override)
+    else:
+        n = len(onset_env)
+        s0, s1 = int(n * 0.03), int(n * 0.85)
+        seg = onset_env[s0:s1] if (s1 - s0) > 200 else onset_env
+        fps = sr / 256.0
+        max_lag = min(len(seg) - 1, int(round(12.0 * fps)))
+        ac = librosa.autocorrelate(seg, max_size=max_lag)
+        if ac[0] > 0:
+            ac = ac / ac[0]
+        lo, hi = max(55.0, tempo_bt - 5.0), min(210.0, tempo_bt + 5.0)
+        best_bpm, best_score = tempo_bt, -1e9
+        for cand in np.linspace(lo, hi, int(round((hi - lo) * 10)) + 1):
+            lag4 = int(round(4.0 * 60.0 / cand * fps))
+            lag8 = int(round(8.0 * 60.0 / cand * fps))
+            sc = (float(ac[lag4]) if 0 < lag4 < len(ac) else 0.0) + (1.2 * float(ac[lag8]) if 0 < lag8 < len(ac) else 0.0)
+            if sc > best_score:
+                best_score, best_bpm = sc, float(cand)
+        tempo_val = best_bpm
+
+    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=256)
     offset = float(beat_times[0]) if len(beat_times) > 0 else 0.0
-    # Normalize offset into [0, beat_dur) so bar 1 beat 1 aligns cleanly near start
     beat_dur = 60.0 / tempo_val
     offset = float(offset % beat_dur)
     return round(tempo_val, 2), round(offset, 4)

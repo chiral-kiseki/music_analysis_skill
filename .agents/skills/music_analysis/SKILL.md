@@ -55,14 +55,17 @@ You act as a **Computational Musicologist + Band Arrangement Producer**. Every c
    ```powershell
    .venv\Scripts\python.exe -m music_analyzer.cli analyze songs/<slug> --title "<歌名>" --artist "<歌手>"
    ```
-3. **Mandatory Deep Verification Pass** (see metrics checklist in [references/THEORY_AND_MIR_TOOLKIT.md](./references/THEORY_AND_MIR_TOOLKIT.md)):
-   - **Long-Range BPM Verification**: NEVER trust raw `librosa.beat_track` blindly (syncopation/rests often bias it by ±1–3 BPM). Verify BPM across multiple 8/16/32-bar structural spans AND autocorrelation.
-   - **Stem Presence & Soundbox Metrics**: Measure per-stem overall & 2s/per-bar dBFS, spectral centroid (Height/brightness), stereo width (L-R correlation / side-to-mid ratio), and drum off-beat syncopation ratio.
-   - **Pitch & Harmony Verification**: Measure vocal pitch quartiles (`p5 / median / p97 / max`) per section, bass fundamentals per bar (`pyin`), and harmonic stem CQT chroma per bar.
+3. **Run Quantitative MIR & Musicology Metrics (`metrics.json` + Compact Listening Previews)**:
+   ```powershell
+   .venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --export-previews
+   ```
+   - Automatically computes: long-range autocorrelation BPM (`bpmRefined`), true active lineup vs silent stems (`<-55 dBFS`) & silent dropout spans, Allan Moore 3D Soundbox (`spectralCentroidHz`, Sub/Mid/Air band ratios, stereo `Side/Mid dB` & L/R correlation), Longuet-Higgins & Lee / Witek drum `syncopationIndex`, `offbeatEnergyRatio`, `anticipatoryRate`, Temperley/Narmour vocal register quartiles (`p5/med/p97/max`, span, leap rate), Nobile/Chew per-bar bass roots & out-of-key tension ratio, and Farbood composite tension peaks/troughs.
+   - Re-run with `--sections-json <path>` once structural boundaries are pinned to get exact per-section comparison tables.
+   - `--export-previews` creates lightweight 96kbps MP3 previews under `songs/<slug>/cache/previews/` for direct ears-on stem listening without touching lossless 48kHz WAV stems.
 
 ### Phase 2: Direct Ears-On Verification (Mix + Isolated Stems)
 1. Listen to the full original mix (`read_file` with `AudioOptions`).
-2. **Listen to isolated stems directly**: Because 48kHz 24-bit WAV stems are ~60–70 MB each, transcode compact 96kbps preview MP3 snippets (~1–2 MB) into the session scratch directory via `imageio-ffmpeg` and inspect `drums`, `bass`, `guitar`/`piano`, and `vocals` with `read_file` to catch hidden ghost notes, bass slides, guitar fills, vocal breaths, and backing-harmony entry cues.
+2. **Listen to isolated stems directly** via `songs/<slug>/cache/previews/*_preview.mp3` (`drums`, `bass`, `guitar`/`piano`, `vocals`) with `read_file` to catch micro-details DSP cannot name alone: vocal breaths, backing-harmony entry cues, drum ghost notes & reverse swells, bass slides/high-register counter-melodies, guitar palm-mutes & fills.
 
 ### Phase 3: Write Technical Report & Style-A Script (`songs/<slug>/analysis.md`)
 Structure `songs/<slug>/analysis.md` cleanly in this exact order:

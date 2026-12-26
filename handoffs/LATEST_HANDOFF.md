@@ -14,7 +14,7 @@
 ## 2. 本轮已完成事项（已验证）
 - [x] 参考视频视觉与结构拆解：`BV1M1486MEX1`（深度乐理组件）+ `BV1dsqEBBE8Z`（电影宽屏上下黑边轻叠加格式）。
 - [x] AI 协作治理规则体系：`AGENTS.md`、`docs/AI_WORKFLOW_RULES.md`、`handoffs/TEMPLATE.md`、`scripts/backup.py`、`scripts/new_song.py`、`worklog/2026-12-26.md`。
-- [x] Python GPU 音频后端：`pyproject.toml` + `uv.lock` + `analyzer/music_analyzer/`（实测 RTX 4060 CUDA READY、6 轨 48kHz WAV、0.75× 慢放切片、`.srt` 导出、`analysis.auto.json` 与 `project.json` 保护隔离）。
+- [x] Python GPU 音频后端：`pyproject.toml` + `uv.lock` + `analyzer/music_analyzer/`（含 RTX 4060 CUDA `htdemucs_6s` 6 轨分轨、长程 BPM 校准、以及全新 `music-analyze metrics` 论文量化指标引擎：Soundbox 宽/亮度、Beat-Locked 切分与反拍占比、人声音域与跳进率、Farbood 张力峰谷自动定位 + 96kbps 分轨预览导出）。
 - [x] Remotion 动画前端：`renderer/`（5 大可视化组件 + 多轨 `<Audio>` Solo/Mute 混音器 + `scripts/render-presets.mjs`），已通过 TypeScript 零报错检查、3 张高分静帧目检，以及 `prores-alpha` (`.mov`)、`greenscreen` (`.mp4`)、`preview` (`.mp4`) 三预设实测。
 - [x] 工程说明与 Skill 基线：`README.md`、`docs/DATA_SCHEMA.md`、`docs/PREMIERE_JIANYING_GUIDE.md`、`.agents/skills/music_analysis/SKILL.md`（已升级至 **v0.2 Technical Edition**，整合 12 篇流行音乐学/MIR 核心论文五维分析轴，并锁定风格 A 为默认主文稿格式）及 3 份参考手册。
 

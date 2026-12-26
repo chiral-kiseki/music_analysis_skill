@@ -15,6 +15,7 @@ from rich.table import Table
 from .audio_io import PREMIERE_SR, get_ffmpeg_exe, save_wav
 from .clips import render_excerpt
 from .features import analyze_song_directory, import_midi_notes
+from .metrics import compute_song_metrics, export_listening_previews
 from .schema import (
     AudioAssets,
     AudioCue,
@@ -183,6 +184,82 @@ def import_midi_cmd(
     project.staffEvents.sort(key=lambda e: (e.startSec, e.midi))
     proj_path.write_text(project.model_dump_json(indent=2), encoding="utf-8")
     console.print(f"[green]Imported {len(imported)} MIDI note events into[/] {proj_path}")
+
+
+@app.command("metrics")
+def metrics_cmd(
+    song_dir: Path = typer.Argument(..., help="Song directory containing stems/"),
+    bpm: Optional[float] = typer.Option(None, "--bpm", help="Optional verified BPM override"),
+    key: Optional[str] = typer.Option(None, "--key", help="Optional verified key override (e.g. 'E major')"),
+    sections_json: Optional[Path] = typer.Option(
+        None,
+        "--sections-json",
+        help="Optional JSON file containing [[label, startSec, endSec], ...] section windows",
+    ),
+    export_previews: bool = typer.Option(
+        False,
+        "--export-previews",
+        help="Also export lightweight 96kbps MP3 stem previews under cache/previews/ for fast listening",
+    ),
+) -> None:
+    """Compute research-backed MIR & popular-musicology metrics (Soundbox, Syncopation, Vocal Register, Farbood Tension)."""
+    windows = None
+    if sections_json is not None and sections_json.is_file():
+        raw_w = json.loads(sections_json.read_text(encoding="utf-8"))
+        windows = [(str(item[0]), float(item[1]), float(item[2])) for item in raw_w]
+    elif (song_dir / "project.json").is_file():
+        proj = SongProject.model_validate_json((song_dir / "project.json").read_text(encoding="utf-8"))
+        if proj.sections:
+            windows = [(s.name, s.startSec, s.endSec) for s in proj.sections]
+
+    console.print(f"[bold cyan]Computing MIR & musicology metrics[/] for [green]{song_dir.name}[/] ...")
+    report = compute_song_metrics(song_dir=song_dir, bpm_override=bpm, key_override=key, windows=windows)
+    out_path = song_dir / "metrics.json"
+    out_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    # Pretty console summary
+    summary = Table(title=f"Technical Metrics Summary: {report.slug}")
+    summary.add_column("Metric", style="cyan")
+    summary.add_column("Measured Value", style="green")
+    summary.add_row("Duration", f"{report.durationSec:.2f} s")
+    summary.add_row("BPM (beat_track / refined)", f"{report.bpmBeatTrack} / {report.bpmRefined} BPM (offset {report.beatOffsetSec}s)")
+    summary.add_row("Key Signature", f"{report.keySignature} (CQT corr={report.keyCorrelation})")
+    summary.add_row("True Band Lineup", ", ".join(report.trueLineup) or "none")
+    summary.add_row("Silent Stems (<-55 dBFS)", ", ".join(report.silentStems) or "none")
+    summary.add_row("Dynamic Range (p95-p10)", f"{report.dynamicRangeDb} dB")
+    console.print(summary)
+
+    wtable = Table(title="Section Soundbox, Groove & Vocal Register")
+    wtable.add_column("Section")
+    wtable.add_column("Time")
+    wtable.add_column("dBFS")
+    wtable.add_column("Stems")
+    wtable.add_column("Centroid")
+    wtable.add_column("Side/Mid")
+    wtable.add_column("Syncop")
+    wtable.add_column("Offbeat%")
+    wtable.add_column("Vocal Med(Span)")
+    wtable.add_column("Tension Z")
+    for w in report.windowMetrics:
+        vstr = f"{w.vocalMedian} ({w.vocalSpanSemitones}st)" if w.vocalMedian else "-"
+        wtable.add_row(
+            w.label,
+            f"{w.startSec:.1f}-{w.endSec:.1f}s",
+            f"{w.mixRmsDbfs:.1f}",
+            str(w.activeStemCount),
+            f"{w.spectralCentroidHz:.0f}Hz",
+            f"{w.stereoSideMidDb:+.1f}dB",
+            f"{w.syncopationIndex:.2f}",
+            f"{int(round(w.offbeatEnergyRatio * 100))}%",
+            vstr,
+            f"{w.farboodTensionZ:+.2f}",
+        )
+    console.print(wtable)
+    console.print(f"[green]Wrote full metrics report:[/] {out_path}")
+
+    if export_previews:
+        previews = export_listening_previews(song_dir)
+        console.print(f"[green]Exported {len(previews)} lightweight stem preview MP3(s)[/] under {song_dir / 'cache' / 'previews'}")
 
 
 @app.command("create-demo")

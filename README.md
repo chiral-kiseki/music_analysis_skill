@@ -69,6 +69,9 @@ uv run music-analyze separate songs/yorushika_demo --model htdemucs_6s
 
 # 提取 BPM、调号、16 分音符鼓点、旋律音符、每小节 6 轨活跃度矩阵
 uv run music-analyze analyze songs/yorushika_demo --title "曲目名" --artist "ヨルシカ"
+
+# 运行论文向定量指标（Soundbox 声像宽度/频谱亮度、切分/反拍占比、人声跳进率、Farbood 张力峰谷）+ 分轨试听预览
+uv run music-analyze metrics songs/yorushika_demo --export-previews
 ```
 > 若某段需要 100% 精准的教材级五线谱，可直接导入外部 MIDI：`uv run music-analyze import-midi songs/yorushika_demo score.mid --track melody`。
 
