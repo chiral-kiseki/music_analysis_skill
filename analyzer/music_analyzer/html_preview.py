@@ -1,19 +1,15 @@
-"""Self-contained 16:9 HTML5 synchronized Style-A + Rhythm-Game Highway + Telemetry preview generator.
+"""Self-contained 16:9 HTML5 synchronized Style-A + Full-Width Horizontal Multi-Track Timeline preview generator.
 
-Produces a single offline-ready `preview.html` (1920x1080 scaled to any viewport) driven by
-real audio events and 10 Hz envelopes extracted directly from the separated WAV stems:
-- Dual playback: built-in local audio file sync (URL.createObjectURL, zero CORS) OR standalone timer
-- 4 instant background modes: Pure Black (#000000), Full Green Screen (#00FF00),
-  Letterbox Black Bars + Green Center, and Cinema Preview Guides
-- Always-visible in-video components (never collapsed, audience-friendly phrasing):
-  1. Top Safe Band: Section badge + accessible Style-A headline + plain-language explanation card
-  2. Middle 2.35:1 Window:
-     - Upper-Left: Beat-sweeping rhythm strip / metronome (preserved!)
-     - Mid/Lower-Left: 4-Lane Rhythm-Game Falling-Note Highway (音游下落滑块音轨: 人声/吉他/贝斯/鼓)
-     - Upper-Right: Live Stem Activity Meters ("谁在响?")
-     - Lower-Center: Inline Beat-Highlighted Chord Progression Strip
-  3. Bottom Safe Band: Full-song + real-time Loudness Envelope ("全曲音量起伏"),
-     Soundbox Width/Brightness/Vocal gauges in plain music-lover terms, subtitle line & progress bar
+Features:
+- Full-width (1920px) horizontal scrolling multi-track canvas inspired by DAW / musicology visualizations:
+  * Opaque left side -> smooth mid gradient -> semi-transparent middle-right side
+  * Bar ruler ('小节 11, 12, 13...') + vertical barlines + glowing vertical playhead
+  * Real pitch-tracked horizontal Piano-Roll bars for Vocals & Bass (with attack ticks & active bead)
+  * Organic continuous filled waveform ribbon for Guitar (or Synth/Keys)
+  * 4-sublane horizontal drum dash grid (Hi-Hat / Tom / Snare / Kick)
+- Preserved upper-left beat-sweeping rhythm metronome (`x-ox--x-`) + compact live 4-stem bar
+- Accessible everyday-music-fan copy + synced Chinese/Japanese lyrics + Loudness & Soundbox deck
+- 4 instant background modes: Pure Black, Full Green Screen, Letterbox Black + Green Center, Preview
 """
 
 from __future__ import annotations
@@ -24,124 +20,165 @@ from typing import Any
 
 import librosa
 import numpy as np
+from scipy.signal import butter, filtfilt
 
 from .audio_io import load_audio
 from .metrics import compute_stereo_metrics, rms_dbfs
 from .schema import StemName
 
-ALL_STEMS: tuple[StemName, ...] = ("vocals", "drums", "bass", "guitar", "piano", "other")
-HIGHWAY_ORDER: tuple[StemName, ...] = ("vocals", "guitar", "bass", "drums", "piano", "other")
+TRACK_ORDER: tuple[StemName, ...] = ("vocals", "guitar", "bass", "drums", "piano", "other")
 
 
-def _extract_percussive_notes(mono: np.ndarray, sr: int, min_gap_sec: float = 0.09) -> list[list[float]]:
-    """Extract crisp tap-note blocks [startSec, endSec, intensity] for drums."""
-    hop = 256
-    env = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
-    peak_env = float(np.percentile(env, 99.5)) if len(env) else 1.0
-    if peak_env <= 1e-6:
-        return []
-    norm = np.clip(env / peak_env, 0.0, 1.0)
-    frames = librosa.onset.onset_detect(
-        onset_envelope=norm,
-        sr=sr,
-        hop_length=hop,
-        delta=0.14,
-        wait=max(2, int(round(min_gap_sec * sr / hop))),
-        units="frames",
-    )
-    notes: list[list[float]] = []
-    for f in frames:
-        t = float(librosa.frames_to_time(f, sr=sr, hop_length=hop))
-        val = float(norm[min(f, len(norm) - 1)])
-        if val < 0.16:
-            continue
-        notes.append([round(t, 3), round(t + 0.09, 3), round(val, 2)])
-    return notes
+def _bandpass(y: np.ndarray, sr: int, lo: float, hi: float) -> np.ndarray:
+    nyq = 0.5 * sr
+    b, a = butter(3, [max(1e-4, lo / nyq), min(0.999, hi / nyq)], btype="band")
+    return filtfilt(b, a, y).astype(np.float32)
 
 
-def _extract_sustained_sliders(
+def _extract_pitch_bars(
     mono: np.ndarray,
     sr: int,
-    db_thresh: float = -39.0,
-    split_onsets: bool = True,
-    min_dur: float = 0.10,
-    merge_gap: float = 0.10,
+    fmin: float,
+    fmax: float,
+    db_gate: float = -40.0,
+    min_dur: float = 0.08,
+    split_onsets: bool = False,
 ) -> list[list[float]]:
-    """Extract rhythm-game hold sliders [startSec, endSec, intensity] from tonal stems (vocals/guitar/bass)."""
+    """Extract horizontal piano-roll bars [startSec, endSec, midi] using pYIN + RMS gating."""
     hop = 512
+    f0, voiced, prob = librosa.pyin(mono, fmin=fmin, fmax=fmax, sr=sr, hop_length=hop)
     rms = librosa.feature.rms(y=mono, frame_length=1024, hop_length=hop)[0]
-    times = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=hop)
+    times = librosa.frames_to_time(np.arange(len(f0)), sr=sr, hop_length=hop)
     dbs = 20.0 * np.log10(rms + 1e-12)
-    peak_db = float(np.percentile(dbs, 98)) if len(dbs) else -10.0
-    active = dbs > db_thresh
 
-    # 1. Build contiguous active regions
-    raw_spans: list[tuple[float, float]] = []
-    in_seg = False
-    s0 = 0.0
-    for idx, flag in enumerate(active):
-        t = float(times[idx])
-        if flag and not in_seg:
-            in_seg = True
-            s0 = t
-        elif (not flag) and in_seg:
-            raw_spans.append((s0, t))
-            in_seg = False
-    if in_seg and len(times):
-        raw_spans.append((s0, float(times[-1])))
-
-    # Merge tiny micro-gaps
-    merged: list[tuple[float, float]] = []
-    for a, b in raw_spans:
-        if merged and (a - merged[-1][1]) <= merge_gap:
-            merged[-1] = (merged[-1][0], b)
-        else:
-            merged.append((a, b))
-
-    # 2. Optionally split long sustained spans at strong rhythmic attacks so sliders feel musical
-    onset_times: np.ndarray = np.array([])
+    onset_times = np.array([])
     if split_onsets:
         oenv = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=hop)
         omax = float(np.percentile(oenv, 99)) if len(oenv) else 1.0
         if omax > 1e-6:
-            onorm = oenv / omax
             oframes = librosa.onset.onset_detect(
-                onset_envelope=onorm,
+                onset_envelope=oenv / omax,
                 sr=sr,
                 hop_length=hop,
                 delta=0.22,
-                wait=max(3, int(round(0.16 * sr / hop))),
+                wait=max(3, int(round(0.14 * sr / hop))),
                 units="frames",
             )
             onset_times = librosa.frames_to_time(oframes, sr=sr, hop_length=hop)
 
-    sliders: list[list[float]] = []
-    for a, b in merged:
-        if b - a < min_dur:
-            continue
-        cuts = [a]
-        if split_onsets and len(onset_times):
-            inner = onset_times[(onset_times > a + 0.14) & (onset_times < b - 0.10)]
-            for ot in inner:
-                if float(ot) - cuts[-1] >= 0.16:
-                    cuts.append(float(ot))
-        cuts.append(b)
+    bars: list[list[float]] = []
+    cur_midi: int | None = None
+    cur_start = 0.0
 
+    def flush(end_t: float) -> None:
+        nonlocal cur_midi
+        if cur_midi is not None and (end_t - cur_start) >= min_dur:
+            bars.append([round(cur_start, 3), round(end_t, 3), int(cur_midi)])
+        cur_midi = None
+
+    for i in range(len(f0)):
+        t = float(times[i])
+        db = float(dbs[i]) if i < len(dbs) else -80.0
+        if (not voiced[i]) or np.isnan(f0[i]) or f0[i] <= 0 or db < db_gate or prob[i] < 0.25:
+            flush(t)
+            continue
+        m = int(round(float(librosa.hz_to_midi(float(f0[i])))))
+        if cur_midi is None:
+            cur_midi = m
+            cur_start = t
+        elif abs(m - cur_midi) >= 1:
+            flush(t)
+            cur_midi = m
+            cur_start = t
+    if len(times):
+        flush(float(times[-1]))
+
+    # Merge tiny micro-glitches of identical MIDI separated by < 0.07s
+    merged: list[list[float]] = []
+    for s0, s1, m in bars:
+        if merged and merged[-1][2] == m and (s0 - merged[-1][1]) < 0.07:
+            merged[-1][1] = s1
+        else:
+            merged.append([s0, s1, m])
+
+    if not split_onsets or len(onset_times) == 0:
+        return merged
+
+    # Split repeated same-pitch notes at sharp attack onsets (gives crisp bass attack ticks)
+    out: list[list[float]] = []
+    for s0, s1, m in merged:
+        inner = onset_times[(onset_times > s0 + 0.14) & (onset_times < s1 - 0.10)]
+        cuts = [s0]
+        for ot in inner:
+            if float(ot) - cuts[-1] >= 0.14:
+                cuts.append(float(ot))
+        cuts.append(s1)
         for k in range(len(cuts) - 1):
             c0, c1 = cuts[k], cuts[k + 1]
-            # Leave a tiny visual breath between consecutive sliders
-            vis_end = max(c0 + 0.08, c1 - 0.04) if k < len(cuts) - 2 else c1
-            i0 = int(np.searchsorted(times, c0))
-            i1 = max(i0 + 1, int(np.searchsorted(times, c1)))
-            seg_db = float(np.mean(dbs[i0:min(len(dbs), i1)]))
-            inten = float(np.clip((seg_db - db_thresh) / max(6.0, peak_db - db_thresh), 0.28, 1.0))
-            sliders.append([round(c0, 3), round(vis_end, 3), round(inten, 2)])
-
-    return sliders
+            vis_end = max(c0 + 0.06, c1 - 0.025) if k < len(cuts) - 2 else c1
+            out.append([round(c0, 3), round(vis_end, 3), m])
+    return out
 
 
-def extract_10hz_envelopes_and_notes(song_dir: Path, hz: int = 10) -> dict[str, Any]:
-    """Extract compact 10 Hz envelopes + real stem note sliders for the rhythm-game highway."""
+def _extract_ribbon_envelope(mono: np.ndarray, sr: int, hz: int = 20) -> list[float]:
+    """Extract smooth 20Hz normalized amplitude ribbon (0..1) for continuous waveform track (guitar/synth)."""
+    step = int(round(sr / hz))
+    win = int(round(sr * 0.09))
+    n = max(1, int(np.ceil(len(mono) / step)))
+    raw = np.zeros(n, dtype=np.float32)
+    for k in range(n):
+        c = k * step
+        i0, i1 = max(0, c - win // 2), min(len(mono), c + win // 2)
+        if i1 > i0:
+            raw[k] = float(np.sqrt(np.mean(mono[i0:i1] ** 2)))
+    peak = float(np.percentile(raw, 98.5)) if np.max(raw) > 1e-6 else 1.0
+    norm = np.clip(raw / max(peak, 1e-6), 0.0, 1.0)
+    # Gate noise floor below 2.5%
+    norm[norm < 0.025] = 0.0
+    # Gentle perceptual curve so clean verse guitar remains delicately visible while chorus swells thick
+    curved = np.power(norm, 0.68)
+    return [round(float(v), 3) for v in curved]
+
+
+def _extract_drum_sublanes(drums_mono: np.ndarray, sr: int) -> list[list[float]]:
+    """Extract 4-sublane drum dash events [timeSec, laneIdx(0=hihat,1=tom,2=snare,3=kick), intensity]."""
+    bands = [
+        (0, 5000.0, min(14000.0, sr * 0.45), 0.22, 0.09),  # hi-hat / cymbals (top)
+        (1, 135.0, 340.0, 0.30, 0.12),                    # tom
+        (2, 340.0, 2600.0, 0.24, 0.11),                   # snare
+        (3, 35.0, 135.0, 0.22, 0.11),                     # kick (bottom)
+    ]
+    hop = 256
+    events: list[list[float]] = []
+    for lane_idx, lo, hi, delta, min_gap in bands:
+        filt = _bandpass(drums_mono, sr, lo, hi)
+        if float(np.max(np.abs(filt))) < 1e-4:
+            continue
+        oenv = librosa.onset.onset_strength(y=filt, sr=sr, hop_length=hop)
+        omax = float(np.percentile(oenv, 99.5)) if len(oenv) else 1.0
+        if omax <= 1e-6:
+            continue
+        norm = np.clip(oenv / omax, 0.0, 1.0)
+        frames = librosa.onset.onset_detect(
+            onset_envelope=norm,
+            sr=sr,
+            hop_length=hop,
+            delta=delta,
+            wait=max(2, int(round(min_gap * sr / hop))),
+            units="frames",
+        )
+        for f in frames:
+            t = float(librosa.frames_to_time(f, sr=sr, hop_length=hop))
+            val = float(norm[min(f, len(norm) - 1)])
+            if val < 0.18:
+                continue
+            events.append([round(t, 3), lane_idx, round(val, 2)])
+    events.sort(key=lambda x: x[0])
+    return events
+
+
+def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
+    """Extract 10Hz envelopes + full-width horizontal multi-track timeline data directly from stems/."""
     stems_dir = song_dir / "stems"
     mix_path = stems_dir / "mix_48k.wav"
     if not mix_path.is_file():
@@ -158,7 +195,7 @@ def extract_10hz_envelopes_and_notes(song_dir: Path, hz: int = 10) -> dict[str, 
 
     stem_monos: dict[str, np.ndarray] = {}
     active_stems: list[str] = []
-    for s in HIGHWAY_ORDER:
+    for s in TRACK_ORDER:
         p = stems_dir / f"{s}.wav"
         if p.is_file():
             arr, _ = load_audio(p, target_sr=sr, stereo=False)
@@ -210,26 +247,74 @@ def extract_10hz_envelopes_and_notes(song_dir: Path, hz: int = 10) -> dict[str, 
         b1 = max(b0 + 1, min(len(mix_db), int((b + 1) * bin_sz)))
         overview_db.append(round(float(np.max(mix_db[b0:b1])), 1))
 
-    # Extract real rhythm-game highway sliders for up to 4 main active lanes
-    highway_lanes = active_stems[:4]
-    highway_notes: dict[str, list[list[float]]] = {}
-    for lane in highway_lanes:
-        m = stem_monos[lane]
-        if lane == "drums":
-            highway_notes[lane] = _extract_percussive_notes(m, sr, min_gap_sec=0.09)
-        elif lane == "vocals":
-            highway_notes[lane] = _extract_sustained_sliders(m, sr, db_thresh=-36.0, split_onsets=False, min_dur=0.14, merge_gap=0.14)
-        elif lane == "bass":
-            highway_notes[lane] = _extract_sustained_sliders(m, sr, db_thresh=-40.0, split_onsets=True, min_dur=0.11, merge_gap=0.08)
-        else:
-            highway_notes[lane] = _extract_sustained_sliders(m, sr, db_thresh=-39.0, split_onsets=True, min_dur=0.10, merge_gap=0.08)
+    # Build Horizontal Multi-Track Data (Vocals pitch-bars, Guitar/Piano ribbon, Bass pitch-bars, Drums 4-sublane)
+    ribbon_hz = 20
+    tracks_data: list[dict[str, Any]] = []
+
+    if "vocals" in stem_monos:
+        v_bars = _extract_pitch_bars(stem_monos["vocals"], sr, fmin=110.0, fmax=1050.0, db_gate=-38.0, min_dur=0.09, split_onsets=False)
+        mids = [b[2] for b in v_bars] or [52, 74]
+        tracks_data.append({
+            "id": "vocals",
+            "label": "主唱人声",
+            "kind": "pitch",
+            "color": "#ff5fa2",
+            "minMidi": int(np.percentile(mids, 2)) - 2,
+            "maxMidi": int(np.percentile(mids, 98)) + 2,
+            "notes": v_bars,
+        })
+
+    if "guitar" in stem_monos:
+        tracks_data.append({
+            "id": "guitar",
+            "label": "电吉他",
+            "kind": "ribbon",
+            "color": "#94a3c8",
+            "activeColor": "#f5b041",
+            "hz": ribbon_hz,
+            "values": _extract_ribbon_envelope(stem_monos["guitar"], sr, hz=ribbon_hz),
+        })
+
+    if "piano" in stem_monos:
+        tracks_data.append({
+            "id": "piano",
+            "label": "钢琴 / 键盘",
+            "kind": "ribbon",
+            "color": "#94a3c8",
+            "activeColor": "#fb7185",
+            "hz": ribbon_hz,
+            "values": _extract_ribbon_envelope(stem_monos["piano"], sr, hz=ribbon_hz),
+        })
+
+    if "bass" in stem_monos:
+        b_bars = _extract_pitch_bars(stem_monos["bass"], sr, fmin=35.0, fmax=260.0, db_gate=-41.0, min_dur=0.08, split_onsets=True)
+        bmids = [b[2] for b in b_bars] or [33, 55]
+        tracks_data.append({
+            "id": "bass",
+            "label": "电贝斯",
+            "kind": "pitch",
+            "color": "#f5c26b",
+            "minMidi": int(np.percentile(bmids, 2)) - 2,
+            "maxMidi": int(np.percentile(bmids, 98)) + 2,
+            "notes": b_bars,
+        })
+
+    if "drums" in stem_monos:
+        tracks_data.append({
+            "id": "drums",
+            "label": "架子鼓",
+            "kind": "drums",
+            "color": "#e2e8f0",
+            "laneColors": ["#7dd3fc", "#c4b5fd", "#f8fafc", "#fbbf24"],
+            "subLabels": ["镲", "嗵", "军", "底"],
+            "hits": _extract_drum_sublanes(stem_monos["drums"], sr),
+        })
 
     return {
         "hz": hz,
         "durationSec": duration_sec,
         "activeStems": active_stems,
-        "highwayLanes": highway_lanes,
-        "highwayNotes": highway_notes,
+        "tracks": tracks_data,
         "mixDb": mix_db,
         "overviewDb": overview_db,
         "sideMidDb": side_mid_db,
@@ -258,10 +343,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
-    background: #0b0e14;
-    font-family: var(--font-sans);
-    color: #fff;
-    user-select: none;
+    background: #0b0e14; font-family: var(--font-sans); color: #fff; user-select: none;
   }
 
   #viewport {
@@ -270,13 +352,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: #05070b;
   }
 
-  /* Exact 1920x1080 virtual broadcast stage */
   #stage {
-    position: relative;
-    width: 1920px; height: 1080px;
-    transform-origin: center center;
-    overflow: hidden;
-    background: #000000;
+    position: relative; width: 1920px; height: 1080px;
+    transform-origin: center center; overflow: hidden; background: #000000;
   }
 
   /* Background modes */
@@ -290,18 +368,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #stage.bg-letterbox-green .top-band, #stage.bg-letterbox-green .bottom-band { background: #000000; }
   #stage.bg-letterbox-green .mid-window { background: #00ff00; }
 
-  /* Opaque dark cards on green screen modes to prevent ANY green tint bleed */
-  #stage.bg-green .proof-card, #stage.bg-green .stems-box, #stage.bg-green .panel, #stage.bg-green .highway-wrap,
-  #stage.bg-letterbox-green .proof-card, #stage.bg-letterbox-green .stems-box, #stage.bg-letterbox-green .panel, #stage.bg-letterbox-green .highway-wrap {
+  /* Solid dark chrome on cards in green modes so zero green bleed inside panels */
+  #stage.bg-green .proof-card, #stage.bg-green .stems-pillbar, #stage.bg-green .panel,
+  #stage.bg-letterbox-green .proof-card, #stage.bg-letterbox-green .stems-pillbar, #stage.bg-letterbox-green .panel {
     background: #0b101c;
   }
 
   #stage.bg-preview { background: #080b14; }
   #stage.bg-preview .top-band, #stage.bg-preview .bottom-band { background: #000000; }
   #stage.bg-preview .mid-window {
-    background: radial-gradient(circle at 65% 44%, rgba(56,189,248,0.12), rgba(8,11,20,0.96) 72%);
-    border-top: 1px dashed rgba(255,255,255,0.15);
-    border-bottom: 1px dashed rgba(255,255,255,0.15);
+    background: radial-gradient(circle at 65% 44%, rgba(56,189,248,0.14), rgba(8,11,20,0.96) 72%);
+    border-top: 1px dashed rgba(255,255,255,0.14);
+    border-bottom: 1px dashed rgba(255,255,255,0.14);
   }
 
   .halo {
@@ -313,190 +391,144 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
        0    4px 16px rgba(0,0,0,0.88);
   }
 
-  /* === 1. TOP SAFE BAND (0..236px) === */
+  /* === 1. TOP SAFE BAND (0..232px) === */
   .top-band {
-    position: absolute; top: 0; left: 0; width: 1920px; height: 236px;
-    padding: 20px 60px 14px;
+    position: absolute; top: 0; left: 0; width: 1920px; height: 232px;
+    padding: 18px 60px 12px;
   }
-  .top-row-meta {
-    display: flex; justify-content: space-between; align-items: flex-start;
-  }
+  .top-row-meta { display: flex; justify-content: space-between; align-items: flex-start; }
   .sec-badge { display: flex; align-items: center; gap: 16px; }
-  .sec-num {
-    font-size: 46px; font-weight: 900; line-height: 1;
-    font-variant-numeric: tabular-nums; color: var(--accent);
-  }
+  .sec-num { font-size: 46px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--accent); }
   .sec-info { display: flex; flex-direction: column; gap: 5px; }
   .sec-pill {
-    font-size: 13px; font-weight: 800; letter-spacing: 1px;
-    padding: 3px 12px; border-radius: 999px;
-    border: 1px solid rgba(255,255,255,0.28);
-    background: rgba(12,16,28,0.86); width: fit-content;
+    font-size: 13px; font-weight: 800; letter-spacing: 1px; padding: 3px 12px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.28); background: rgba(12,16,28,0.86); width: fit-content;
   }
   .sec-name { font-size: 20px; font-weight: 700; color: rgba(255,255,255,0.92); }
 
   .proof-card {
-    max-width: 500px;
-    background: rgba(10, 14, 24, 0.90);
-    border: 1px solid rgba(255,255,255,0.16);
-    border-top: 3px solid var(--accent);
-    border-radius: 10px;
-    padding: 10px 16px;
+    max-width: 520px; background: rgba(10, 14, 24, 0.90);
+    border: 1px solid rgba(255,255,255,0.16); border-top: 3px solid var(--accent);
+    border-radius: 10px; padding: 10px 16px;
   }
   .proof-label { font-size: 14px; font-weight: 800; color: var(--accent); margin-bottom: 4px; }
-  .proof-body { font-size: 16px; color: rgba(255,255,255,0.93); line-height: 1.42; font-weight: 500; }
+  .proof-body { font-size: 16px; color: rgba(255,255,255,0.93); line-height: 1.4; font-weight: 500; }
 
-  .hero-wrap {
-    position: absolute; left: 60px; right: 60px; bottom: 14px;
-    text-align: center;
-  }
-  #heroText {
-    font-size: 52px; font-weight: 900; letter-spacing: 1px; line-height: 1.2;
-    color: #ffffff;
-  }
+  .hero-wrap { position: absolute; left: 60px; right: 60px; bottom: 12px; text-align: center; }
+  #heroText { font-size: 52px; font-weight: 900; letter-spacing: 1px; line-height: 1.18; color: #ffffff; }
 
-  /* === 2. MIDDLE 2.35:1 CINEMA WINDOW (236..780px, height 544px) === */
+  /* === 2. MIDDLE 2.35:1 CINEMA WINDOW (232..780px, height 548px) === */
   .mid-window {
-    position: absolute; top: 236px; left: 0; width: 1920px; height: 544px;
+    position: absolute; top: 232px; left: 0; width: 1920px; height: 548px;
   }
-  .mv-watermark {
-    position: absolute; inset: 0; display: none;
-    align-items: center; justify-content: center; pointer-events: none;
-    font-size: 20px; letter-spacing: 5px; font-weight: 700; color: rgba(255,255,255,0.12);
-  }
-  #stage.bg-preview .mv-watermark { display: flex; }
 
-  /* Upper-Left: Preserved Beat-Sweeping Rhythm / Metronome Strip */
-  .rhythm-box {
-    position: absolute; top: 16px; left: 60px; width: 470px;
+  /* Middle Top Row: Preserved Metronome Rhythm Strip (Left) + Compact Live Stem Status Bar (Right) */
+  .mid-top-row {
+    position: absolute; top: 10px; left: 60px; right: 60px; height: 74px;
+    display: flex; justify-content: space-between; align-items: center;
+    z-index: 4;
   }
-  .rhythm-head { display: flex; align-items: center; gap: 12px; margin-bottom: 2px; }
-  .rhythm-inst { font-size: 26px; font-weight: 900; color: #ffffff; }
+  .rhythm-box { display: flex; flex-direction: column; gap: 2px; }
+  .rhythm-head { display: flex; align-items: center; gap: 10px; }
+  .rhythm-inst { font-size: 22px; font-weight: 900; color: #ffffff; }
   .rhythm-tag {
-    font-size: 14px; font-weight: 700; padding: 2px 10px; border-radius: 6px;
-    background: #0b101c; border: 1px solid rgba(255,255,255,0.22);
-    color: var(--cyan);
+    font-size: 13px; font-weight: 700; padding: 2px 9px; border-radius: 6px;
+    background: #0b101c; border: 1px solid rgba(255,255,255,0.22); color: var(--cyan);
   }
+  .beat-dots { display: flex; gap: 6px; margin-left: 6px; }
+  .beat-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,0.2); transition: transform 0.05s ease; }
+  .beat-dot.now { background: var(--accent); transform: scale(1.38); box-shadow: 0 0 10px var(--accent); }
   #rhythmPattern {
-    font-family: var(--font-mono);
-    font-size: 32px; font-weight: 900; letter-spacing: 2px; line-height: 1.15;
-    white-space: pre;
+    font-family: var(--font-mono); font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.1; white-space: pre;
   }
   .rp-char { display: inline-block; transition: transform 0.05s linear; }
   .rp-char.lit { color: var(--accent); transform: scale(1.18); }
   .rp-char.div { color: rgba(255,255,255,0.45); }
 
-  /* Mid/Lower-Left: 4-Lane Rhythm-Game Falling-Note Highway (音游滑块音轨) */
-  .highway-wrap {
-    position: absolute; top: 106px; left: 60px; width: 416px; height: 420px;
-    background: rgba(8, 11, 20, 0.88);
-    border: 1px solid rgba(255,255,255,0.2);
-    border-radius: 14px;
-    padding: 10px 12px 10px;
-    display: flex; flex-direction: column; gap: 6px;
+  /* Compact horizontal "谁在响?" live stem strip on right */
+  .stems-pillbar {
+    display: flex; align-items: center; gap: 12px;
+    background: rgba(10, 14, 24, 0.88); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 12px; padding: 8px 16px;
   }
-  .highway-head {
-    display: flex; justify-content: space-between; align-items: center;
-    font-size: 13px; font-weight: 800; color: rgba(255,255,255,0.88);
+  .stems-pill-title { font-size: 13px; font-weight: 800; color: var(--amber); margin-right: 4px; white-space: nowrap; }
+  .stem-chip {
+    display: flex; align-items: center; gap: 7px; padding: 5px 10px;
+    border-radius: 8px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+    transition: opacity 0.08s linear;
   }
-  .beat-dots {
-    display: flex; gap: 6px; align-items: center;
-  }
-  .beat-dot {
-    width: 10px; height: 10px; border-radius: 50%;
-    background: rgba(255,255,255,0.18);
-    transition: transform 0.05s ease, background 0.05s ease;
-  }
-  .beat-dot.now {
-    background: var(--accent); transform: scale(1.35);
-    box-shadow: 0 0 10px var(--accent);
-  }
-  #highwayCanvas {
-    width: 390px; height: 374px; display: block; border-radius: 8px;
-    background: rgba(4, 6, 12, 0.94);
+  .stem-chip.muted { opacity: 0.42; border-color: rgba(251,113,133,0.45); }
+  .stem-chip-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .stem-chip-name { font-size: 14px; font-weight: 800; white-space: nowrap; }
+  .stem-chip-bar { width: 48px; height: 8px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .stem-chip-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.05s linear; }
+  .stem-chip-tag { font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.85); min-width: 28px; text-align: right; }
+  .stem-chip.muted .stem-chip-tag { color: #fb7185; }
+
+  /* === FULL-WIDTH HORIZONTAL MULTI-TRACK TIMELINE (Left Opaque -> Smooth Gradient -> Mid-Right Semi-Transparent!) === */
+  .timeline-band {
+    position: absolute;
+    top: 92px; left: 0; width: 1920px; height: 374px;
+    /* Left 0..34% fully opaque dark backdrop -> smooth gradient 34..62% -> semi-transparent 62..100% */
+    background: linear-gradient(
+      90deg,
+      rgba(9, 13, 22, 1.0) 0%,
+      rgba(9, 13, 22, 0.98) 32%,
+      rgba(9, 13, 22, 0.62) 56%,
+      rgba(9, 13, 22, 0.34) 82%,
+      rgba(9, 13, 22, 0.24) 100%
+    );
+    border-top: 1px solid rgba(255,255,255,0.10);
+    border-bottom: 1px solid rgba(255,255,255,0.10);
+    overflow: hidden;
   }
 
-  /* Upper-Right: Always-visible Live Stem Activity Panel ("谁在响?") */
-  .stems-box {
-    position: absolute; top: 18px; right: 60px; width: 416px;
-    background: rgba(8, 11, 20, 0.88);
-    border: 1px solid rgba(255,255,255,0.18);
-    border-radius: 12px;
-    padding: 12px 16px;
-  }
-  .stems-header {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 8px; font-size: 14px; font-weight: 800; color: rgba(255,255,255,0.9);
-  }
-  .stems-count { font-family: var(--font-mono); color: var(--amber); font-size: 15px; }
-  .stem-row {
-    display: grid; grid-template-columns: 112px 1fr 58px; gap: 8px;
-    align-items: center; margin-bottom: 7px;
-  }
-  .stem-row:last-child { margin-bottom: 0; }
-  .stem-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .stem-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-  .stem-track {
-    height: 12px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden;
-  }
-  .stem-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.05s linear; }
-  .stem-state {
-    font-family: var(--font-mono); font-size: 12px; font-weight: 800; text-align: right;
-    padding: 1px 6px; border-radius: 4px;
-  }
-  .stem-state.on { color: #ffffff; background: rgba(255,255,255,0.12); }
-  .stem-state.mute { color: #fb7185; background: rgba(251,113,133,0.18); border: 1px solid rgba(251,113,133,0.45); }
-  .stems-foot {
-    margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.1);
-    font-size: 12px; color: rgba(255,255,255,0.62); display: flex; justify-content: space-between;
+  /* Soft CSS horizontal opacity mask on the track canvas itself:
+     Left (0..42%) 100% opaque -> smooth gradient (42..64%) -> Mid-Right (64..100%) 52% semi-transparent! */
+  #timelineCanvas {
+    width: 1920px; height: 374px; display: block;
+    -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 38%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.46) 82%, rgba(0,0,0,0.36) 100%);
+    mask-image: linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 38%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.46) 82%, rgba(0,0,0,0.36) 100%);
   }
 
   /* Lower-Center of Middle Window: Beat-Highlighted Chord Strip */
   .chord-strip {
-    position: absolute; bottom: 18px; left: 56%; transform: translateX(-50%);
-    display: flex; gap: 36px; align-items: flex-end;
-    padding: 4px 20px; white-space: nowrap;
+    position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 38px; align-items: flex-end;
+    padding: 2px 20px; white-space: nowrap; z-index: 4;
   }
   .chord-item { text-align: center; transition: transform 0.1s ease; white-space: nowrap; }
-  .chord-sym { font-size: 36px; font-weight: 900; color: rgba(255,255,255,0.82); line-height: 1.05; }
-  .chord-deg { font-family: var(--font-sans); font-size: 15px; font-weight: 700; color: rgba(255,255,255,0.66); margin-top: 3px; }
-  .chord-item.now .chord-sym { font-size: 46px; color: var(--accent); }
+  .chord-sym { font-size: 32px; font-weight: 900; color: rgba(255,255,255,0.82); line-height: 1.05; }
+  .chord-deg { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.66); margin-top: 2px; }
+  .chord-item.now .chord-sym { font-size: 42px; color: var(--accent); }
   .chord-item.now .chord-deg { color: #ffffff; }
 
   /* === 3. BOTTOM SAFE BAND (780..1080px, height 300px) === */
   .bottom-band {
     position: absolute; top: 780px; left: 0; width: 1920px; height: 300px;
-    padding: 14px 60px 16px;
+    padding: 12px 60px 14px;
     display: flex; flex-direction: column; justify-content: space-between;
   }
-  .telemetry-deck {
-    display: grid; grid-template-columns: 1.65fr 1fr; gap: 22px; height: 136px;
-  }
+  .telemetry-deck { display: grid; grid-template-columns: 1.65fr 1fr; gap: 22px; height: 132px; }
   .panel {
-    background: rgba(10, 14, 24, 0.88);
-    border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 12px;
-    padding: 10px 16px;
-    display: flex; flex-direction: column; justify-content: space-between;
+    background: rgba(10, 14, 24, 0.90); border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 12px; padding: 10px 16px; display: flex; flex-direction: column; justify-content: space-between;
   }
-  .panel-head {
-    display: flex; justify-content: space-between; align-items: center;
-    font-size: 14px; font-weight: 800; color: rgba(255,255,255,0.88);
-  }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 800; color: rgba(255,255,255,0.88); }
   .mono-readout { font-family: var(--font-mono); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 
-  .loudness-body { display: flex; gap: 14px; align-items: center; height: 88px; }
-  #loudnessCanvas { flex: 1; height: 82px; display: block; border-radius: 6px; background: rgba(255,255,255,0.03); }
-  .vu-meter { width: 118px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-  #liveDbVal { font-family: var(--font-mono); font-size: 28px; font-weight: 900; line-height: 1; color: var(--amber); font-variant-numeric: tabular-nums; }
+  .loudness-body { display: flex; gap: 14px; align-items: center; height: 84px; }
+  #loudnessCanvas { flex: 1; height: 78px; display: block; border-radius: 6px; background: rgba(255,255,255,0.03); }
+  .vu-meter { width: 118px; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  #liveDbVal { font-family: var(--font-mono); font-size: 27px; font-weight: 900; line-height: 1; color: var(--amber); font-variant-numeric: tabular-nums; }
   .vu-bar-bg { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
   #vuBarFill { height: 100%; width: 50%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #f59e0b, #ff2a9d); }
   #deltaBadge { font-size: 12px; font-weight: 800; color: rgba(255,255,255,0.78); }
 
-  .soundbox-rows { display: flex; flex-direction: column; gap: 12px; justify-content: center; flex: 1; }
-  .sb-row-top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: rgba(255,255,255,0.84); font-weight: 700; }
+  .soundbox-rows { display: flex; flex-direction: column; gap: 10px; justify-content: center; flex: 1; }
+  .sb-row-top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; color: rgba(255,255,255,0.84); font-weight: 700; }
   .width-rail {
-    position: relative; width: 100%; height: 22px; border-radius: 999px;
+    position: relative; width: 100%; height: 21px; border-radius: 999px;
     background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); overflow: hidden;
   }
   .width-center-tick { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,0.35); transform: translateX(-50%); }
@@ -517,25 +549,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   .sub-line { text-align: center; min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   #subText { font-size: 36px; font-weight: 700; color: #ffffff; letter-spacing: 1px; line-height: 1.2; }
-  #subNote { font-size: 16px; font-weight: 500; color: rgba(255,255,255,0.68); letter-spacing: 0.5px; }
+  #subNote { font-size: 15px; font-weight: 500; color: rgba(255,255,255,0.68); letter-spacing: 0.5px; }
 
-  .footer-wrap { display: flex; flex-direction: column; gap: 8px; }
-  .seg-bar {
-    position: relative; width: 100%; height: 7px; border-radius: 999px;
-    background: rgba(255,255,255,0.14); display: flex; gap: 3px; cursor: pointer;
-  }
+  .footer-wrap { display: flex; flex-direction: column; gap: 7px; }
+  .seg-bar { position: relative; width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.14); display: flex; gap: 3px; cursor: pointer; }
   .seg-chunk { height: 100%; border-radius: 3px; transition: opacity 0.15s; }
-  #playDot {
-    position: absolute; top: -4px; left: 0%; width: 15px; height: 15px;
-    border-radius: 50%; background: #ffffff; transform: translateX(-50%);
-    box-shadow: 0 0 12px #ffffff; pointer-events: none;
-  }
-  .footer-meta {
-    display: flex; justify-content: space-between; align-items: center;
-    font-size: 16px; color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums;
-  }
+  #playDot { position: absolute; top: -4px; left: 0%; width: 15px; height: 15px; border-radius: 50%; background: #ffffff; transform: translateX(-50%); box-shadow: 0 0 12px #ffffff; pointer-events: none; }
+  .footer-meta { display: flex; justify-content: space-between; align-items: center; font-size: 16px; color: rgba(255,255,255,0.8); font-variant-numeric: tabular-nums; }
 
-  /* === FLOATING CONTROL DOCK (Press H to completely hide) === */
+  /* Floating Control Bar (Press H to hide) */
   #controls {
     position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
     z-index: 999; background: rgba(12, 16, 28, 0.94); backdrop-filter: blur(10px);
@@ -546,8 +568,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #controls.hidden { display: none; }
   .btn {
     background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2);
-    border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 13px; font-weight: 700;
-    font-family: var(--font-sans);
+    border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 13px; font-weight: 700; font-family: var(--font-sans);
   }
   .btn:hover { background: rgba(255,255,255,0.2); }
   .btn.primary { background: #38bdf8; border-color: #38bdf8; color: #04101d; }
@@ -614,42 +635,30 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     <!-- 2. MIDDLE 2.35:1 CINEMA WINDOW -->
     <div class="mid-window">
-      <div class="mv-watermark">2.35:1 MV / 自选背景素材安全区</div>
-
-      <!-- Upper-Left: Preserved Beat-Sweeping Rhythm / Metronome Strip -->
-      <div class="rhythm-box" id="rhythmBox">
-        <div class="rhythm-head">
-          <span class="rhythm-inst halo" id="rhythmInst">节奏型</span>
-          <span class="rhythm-tag" id="rhythmTag">节拍步进</span>
-        </div>
-        <div id="rhythmPattern" class="halo"></div>
-      </div>
-
-      <!-- Mid/Lower-Left: 4-Lane Rhythm-Game Falling-Note Highway -->
-      <div class="highway-wrap">
-        <div class="highway-head">
-          <span>实时分轨音游滑块 · 听见每件乐器</span>
-          <div class="beat-dots" id="beatDots">
-            <span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span>
+      <!-- Top Row: Preserved Metronome Rhythm Strip (Left) + Compact Live Stem Bar (Right) -->
+      <div class="mid-top-row">
+        <div class="rhythm-box">
+          <div class="rhythm-head">
+            <span class="rhythm-inst halo" id="rhythmInst">节奏型</span>
+            <span class="rhythm-tag" id="rhythmTag">节拍步进</span>
+            <div class="beat-dots" id="beatDots">
+              <span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span>
+            </div>
           </div>
+          <div id="rhythmPattern" class="halo"></div>
         </div>
-        <canvas id="highwayCanvas" width="390" height="374"></canvas>
-      </div>
 
-      <!-- Upper-Right: Always-Visible Live Stem Activity Panel -->
-      <div class="stems-box">
-        <div class="stems-header">
-          <span>谁在响？四件套实时音量</span>
-          <span class="stems-count" id="stemsCount">在响 0 件</span>
-        </div>
-        <div id="stemsList"></div>
-        <div class="stems-foot">
-          <span id="silentLineupNote">纯乐队编制</span>
-          <span id="offbeatNote">律动特点：—</span>
+        <div class="stems-pillbar" id="stemsPillbar">
+          <span class="stems-pill-title" id="stemsCount">在响 0/4</span>
         </div>
       </div>
 
-      <!-- Lower-Center: Inline Beat-Highlighted Chord Strip -->
+      <!-- Full-Width Horizontal Multi-Track Timeline (Left Opaque -> Smooth Gradient -> Mid-Right Semi-Transparent) -->
+      <div class="timeline-band">
+        <canvas id="timelineCanvas" width="1920" height="374"></canvas>
+      </div>
+
+      <!-- Lower-Center: Beat-Highlighted Chord Strip -->
       <div class="chord-strip" id="chordStrip"></div>
     </div>
 
@@ -662,7 +671,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <span class="mono-readout" id="tensionReadout" style="color:var(--cyan);">情绪热度：蓄力中</span>
           </div>
           <div class="loudness-body">
-            <canvas id="loudnessCanvas" width="960" height="82"></canvas>
+            <canvas id="loudnessCanvas" width="960" height="78"></canvas>
             <div class="vu-meter">
               <div id="liveDbVal">-12.0</div>
               <div style="font-size:11px; color:rgba(255,255,255,0.6); font-family:var(--font-mono);">实时音量 dB</div>
@@ -730,12 +739,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 const DATA = __PAYLOAD_JSON__;
 
 const STEM_LABELS = {
-  vocals: { label: "主唱 人声", short: "人声", color: "#ff2a9d", glow: "rgba(255,42,157,0.55)" },
-  guitar: { label: "电吉他",   short: "吉他", color: "#f59e0b", glow: "rgba(245,158,11,0.55)" },
-  bass:   { label: "电贝斯",   short: "贝斯", color: "#a78bfa", glow: "rgba(167,139,250,0.55)" },
-  drums:  { label: "架子鼓",   short: "鼓组", color: "#38bdf8", glow: "rgba(56,189,248,0.55)" },
-  piano:  { label: "钢琴",     short: "钢琴", color: "#fb7185", glow: "rgba(251,113,133,0.55)" },
-  other:  { label: "其他声部", short: "其他", color: "#94a3b8", glow: "rgba(148,163,184,0.5)" },
+  vocals: { label: "人声", color: "#ff5fa2" },
+  guitar: { label: "吉他", color: "#f5b041" },
+  bass:   { label: "贝斯", color: "#f5c26b" },
+  drums:  { label: "鼓组", color: "#38bdf8" },
+  piano:  { label: "钢琴", color: "#fb7185" },
+  other:  { label: "其他", color: "#94a3b8" },
 };
 
 const stage = document.getElementById("stage");
@@ -763,12 +772,10 @@ const rhythmInstEl = document.getElementById("rhythmInst");
 const rhythmTagEl = document.getElementById("rhythmTag");
 const rhythmPatternEl = document.getElementById("rhythmPattern");
 const beatDotsDom = document.querySelectorAll("#beatDots .beat-dot");
-const highwayCanvas = document.getElementById("highwayCanvas");
-const hwCtx = highwayCanvas.getContext("2d");
-const stemsListEl = document.getElementById("stemsList");
+const stemsPillbar = document.getElementById("stemsPillbar");
 const stemsCountEl = document.getElementById("stemsCount");
-const silentLineupNote = document.getElementById("silentLineupNote");
-const offbeatNote = document.getElementById("offbeatNote");
+const tlCanvas = document.getElementById("timelineCanvas");
+const tlCtx = tlCanvas.getContext("2d");
 const chordStripEl = document.getElementById("chordStrip");
 const loudCanvas = document.getElementById("loudnessCanvas");
 const loudCtx = loudCanvas.getContext("2d");
@@ -795,8 +802,7 @@ const DUR = DATA.envelopes.durationSec;
 const HZ = DATA.envelopes.hz;
 const BPM = DATA.meta.bpm;
 const BEAT_OFFSET = DATA.meta.beatOffsetSec || 0;
-const HW_LANES = DATA.envelopes.highwayLanes || ["vocals", "guitar", "bass", "drums"];
-const HW_NOTES = DATA.envelopes.highwayNotes || {};
+const TRACKS = DATA.envelopes.tracks || [];
 
 let hasAudio = false;
 let isPlaying = false;
@@ -813,30 +819,28 @@ function fitStage() {
 window.addEventListener("resize", fitStage);
 fitStage();
 
-// Build Stems DOM once
+// Build compact horizontal Stem Chips once
 const stemDom = {};
 const displayOrder = ["vocals", "guitar", "bass", "drums", "piano", "other"].filter((s) =>
   DATA.envelopes.activeStems.includes(s)
 );
 for (const s of displayOrder) {
-  const info = STEM_LABELS[s] || { label: s, short: s, color: "#38bdf8" };
-  const row = document.createElement("div");
-  row.className = "stem-row";
-  row.innerHTML = `
-    <div class="stem-name"><span class="stem-dot" style="background:${info.color}"></span>${info.label}</div>
-    <div class="stem-track"><div class="stem-fill" style="background:${info.color}"></div></div>
-    <div class="stem-state on">响着</div>
+  const info = STEM_LABELS[s] || { label: s, color: "#38bdf8" };
+  const chip = document.createElement("div");
+  chip.className = "stem-chip";
+  chip.innerHTML = `
+    <span class="stem-chip-dot" style="background:${info.color}"></span>
+    <span class="stem-chip-name">${info.label}</span>
+    <div class="stem-chip-bar"><div class="stem-chip-fill" style="background:${info.color}"></div></div>
+    <span class="stem-chip-tag">响</span>
   `;
-  stemsListEl.appendChild(row);
+  stemsPillbar.appendChild(chip);
   stemDom[s] = {
-    fill: row.querySelector(".stem-fill"),
-    state: row.querySelector(".stem-state"),
-    row,
+    chip,
+    fill: chip.querySelector(".stem-chip-fill"),
+    tag: chip.querySelector(".stem-chip-tag"),
   };
 }
-silentLineupNote.textContent = DATA.meta.silentStems?.length
-  ? `全曲零${DATA.meta.silentStems.join("/")}`
-  : "全编制活跃";
 
 const segEls = [];
 DATA.sections.forEach((sec) => {
@@ -885,193 +889,307 @@ function safeAccentColor(hex) {
   return hex || "#ff2a9d";
 }
 
-function roundRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
+// === FULL-WIDTH HORIZONTAL MULTI-TRACK TIMELINE (Reference Style) ===
+function drawTimeline(sec, accent) {
+  const W = tlCanvas.width;   // 1920
+  const H = tlCanvas.height;  // 374
+  tlCtx.clearRect(0, 0, W, H);
 
-// === RHYTHM-GAME 4-LANE FALLING-NOTE HIGHWAY ===
-function drawHighway(sec, accent) {
-  const w = highwayCanvas.width;
-  const h = highwayCanvas.height;
-  hwCtx.clearRect(0, 0, w, h);
+  const labelW = 186;
+  const headerH = 34;
+  const rightPad = 24;
+  const plotW = W - labelW - rightPad;
 
-  const laneCount = Math.max(1, HW_LANES.length);
-  const padX = 10;
-  const laneGap = 8;
-  const laneW = (w - padX * 2 - laneGap * (laneCount - 1)) / laneCount;
-  const judgeY = h - 54;
-  const lookAheadSec = 1.95; // Notes appear 1.95s ahead and fall smoothly onto judgeY
-  const pxPerSec = (judgeY - 10) / lookAheadSec;
-
+  // Vertical playhead sits right around 38% (exact boundary between opaque-left & gradient->semi-transparent-right!)
+  const playheadX = labelW + plotW * 0.34;
   const beatDur = 60 / BPM;
+  const barDur = beatDur * 4;
+  // Show ~3.4 bars across the full screen (~5.7 seconds), super readable & fluid
+  const pxPerBar = plotW / 3.45;
+  const pxPerSec = pxPerBar / barDur;
+  const minSec = sec - (playheadX - labelW) / pxPerSec - 0.5;
+  const maxSec = sec + (W - playheadX) / pxPerSec + 0.5;
 
-  // 1. Draw lane backgrounds
-  for (let i = 0; i < laneCount; i++) {
-    const lx = padX + i * (laneW + laneGap);
-    const lane = HW_LANES[i];
-    const sDb = DATA.envelopes.stemsDb[lane] ? sampleEnv(DATA.envelopes.stemsDb[lane], sec) : -75;
-    const isSilent = sDb <= -48;
-    hwCtx.fillStyle = isSilent ? "rgba(255,255,255,0.02)" : "rgba(255,255,255,0.055)";
-    roundRect(hwCtx, lx, 6, laneW, judgeY - 6, 8);
-    hwCtx.fill();
+  // 1. Measure Ruler ("小节") & Vertical Barlines
+  tlCtx.fillStyle = "rgba(255,255,255,0.52)";
+  tlCtx.font = "700 14px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+  tlCtx.textAlign = "right";
+  tlCtx.textBaseline = "middle";
+  tlCtx.fillText("小节", labelW - 26, headerH / 2 + 2);
+
+  const firstBar = Math.max(1, Math.floor((minSec - BEAT_OFFSET) / barDur) + 1);
+  const lastBar = Math.max(firstBar, Math.ceil((maxSec - BEAT_OFFSET) / barDur) + 1);
+
+  for (let b = firstBar; b <= lastBar; b++) {
+    const bt = BEAT_OFFSET + (b - 1) * barDur;
+    const x = playheadX + (bt - sec) * pxPerSec;
+    if (x < labelW || x > W - rightPad) continue;
+
+    // Subtle full-height vertical barline
+    tlCtx.strokeStyle = "rgba(255,255,255,0.10)";
+    tlCtx.lineWidth = 1;
+    tlCtx.beginPath();
+    tlCtx.moveTo(x, headerH);
+    tlCtx.lineTo(x, H - 6);
+    tlCtx.stroke();
+
+    // Bar number at top
+    tlCtx.fillStyle = x <= playheadX ? "rgba(255,255,255,0.72)" : "rgba(255,255,255,0.38)";
+    tlCtx.font = "700 14px 'JetBrains Mono', Consolas, monospace";
+    tlCtx.textAlign = "left";
+    tlCtx.fillText(String(b), x + 6, headerH / 2 + 2);
   }
 
-  // 2. Draw scrolling horizontal beat & bar grid lines
-  const minBeat = Math.floor((sec - 0.3 - BEAT_OFFSET) / beatDur);
-  const maxBeat = Math.ceil((sec + lookAheadSec - BEAT_OFFSET) / beatDur);
-  for (let b = minBeat; b <= maxBeat; b++) {
-    const bt = BEAT_OFFSET + b * beatDur;
-    const y = judgeY - (bt - sec) * pxPerSec;
-    if (y < 6 || y > judgeY + 12) continue;
-    const isBar = ((b % 4) + 4) % 4 === 0;
-    hwCtx.strokeStyle = isBar ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.07)";
-    hwCtx.lineWidth = isBar ? 1.5 : 1;
-    hwCtx.beginPath();
-    hwCtx.moveTo(padX, y);
-    hwCtx.lineTo(w - padX, y);
-    hwCtx.stroke();
-  }
+  // 2. Allocate vertical band heights proportionally per track type
+  const weights = TRACKS.map((tr) => (tr.kind === "drums" ? 1.25 : tr.kind === "pitch" ? 1.05 : 0.85));
+  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+  const availH = H - headerH - 12;
 
-  // 3. Draw falling note blocks & hold sliders per lane
-  const laneHitState = new Array(laneCount).fill(0);
-  for (let i = 0; i < laneCount; i++) {
-    const lane = HW_LANES[i];
-    const info = STEM_LABELS[lane] || { short: lane, color: "#38bdf8", glow: "rgba(56,189,248,0.5)" };
-    const lx = padX + i * (laneW + laneGap);
-    const notes = HW_NOTES[lane] || [];
+  let curY = headerH + 4;
+  for (let tIdx = 0; tIdx < TRACKS.length; tIdx++) {
+    const tr = TRACKS[tIdx];
+    const bandH = (weights[tIdx] / totalW) * availH;
+    const bandTop = curY;
+    const bandMid = bandTop + bandH / 2;
+    const bandBot = bandTop + bandH;
+    curY += bandH;
 
-    // Binary search first potentially visible note
-    let lo = 0, hi = notes.length - 1, startIdx = notes.length;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (notes[mid][1] >= sec - 0.12) {
-        startIdx = mid;
-        hi = mid - 1;
-      } else {
-        lo = mid + 1;
-      }
+    // Track divider
+    if (tIdx > 0) {
+      tlCtx.strokeStyle = "rgba(255,255,255,0.08)";
+      tlCtx.lineWidth = 1;
+      tlCtx.beginPath();
+      tlCtx.moveTo(labelW, bandTop);
+      tlCtx.lineTo(W - rightPad, bandTop);
+      tlCtx.stroke();
     }
 
-    for (let k = startIdx; k < notes.length; k++) {
-      const [nStart, nEnd, inten] = notes[k];
-      if (nStart > sec + lookAheadSec + 0.1) break;
+    // Check whether track is currently active (for dim/lit label)
+    const sDb = DATA.envelopes.stemsDb[tr.id] ? sampleEnv(DATA.envelopes.stemsDb[tr.id], sec) : -75;
+    const isTrackSilent = sDb <= -48;
 
-      const yBottom = judgeY - (nStart - sec) * pxPerSec;
-      const yTop = judgeY - (nEnd - sec) * pxPerSec;
-      const isHitting = sec >= nStart - 0.045 && sec <= nEnd + 0.045;
-      if (isHitting) {
-        laneHitState[i] = Math.max(laneHitState[i], inten);
-      }
+    // Left Track Label (opaque zone)
+    tlCtx.save();
+    tlCtx.fillStyle = isTrackSilent ? "rgba(255,255,255,0.34)" : (tr.activeColor || tr.color);
+    tlCtx.font = "800 18px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+    tlCtx.textAlign = "right";
+    tlCtx.textBaseline = "middle";
+    tlCtx.fillText(tr.label, labelW - 26, bandMid);
+    if (isTrackSilent) {
+      tlCtx.fillStyle = "rgba(251,113,133,0.75)";
+      tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
+      tlCtx.fillText("静音", labelW - 26, bandMid + 17);
+    }
+    tlCtx.restore();
 
-      const clampedTop = Math.max(6, yTop);
-      const clampedBot = Math.min(judgeY + 4, yBottom);
-      if (clampedBot <= clampedTop) continue;
+    // Clip drawing to timeline plot area
+    tlCtx.save();
+    tlCtx.beginPath();
+    tlCtx.rect(labelW, bandTop, plotW, bandH);
+    tlCtx.clip();
 
-      const dur = nEnd - nStart;
-      const blockX = lx + 6;
-      const blockW = laneW - 12;
+    // === TRACK KIND A: CONTINUOUS FILLED WAVEFORM RIBBON (Guitar / Synth) ===
+    if (tr.kind === "ribbon") {
+      const vals = tr.values || [];
+      const rHz = tr.hz || 20;
+      const maxHalfH = bandH * 0.38;
 
-      if (dur > 0.15) {
-        // Hold Slider Body (音游长条滑块)
-        hwCtx.save();
-        hwCtx.fillStyle = info.color;
-        hwCtx.globalAlpha = isHitting ? 0.58 : 0.34 + inten * 0.22;
-        roundRect(hwCtx, blockX + 6, clampedTop, blockW - 12, clampedBot - clampedTop, 7);
-        hwCtx.fill();
+      const drawRibbonRange = (xFrom, xTo, fillStyle) => {
+        tlCtx.save();
+        tlCtx.beginPath();
+        tlCtx.rect(xFrom, bandTop, xTo - xFrom, bandH);
+        tlCtx.clip();
 
-        // Bright Slider Center Rail
-        hwCtx.fillStyle = "#ffffff";
-        hwCtx.globalAlpha = isHitting ? 0.72 : 0.26;
-        roundRect(hwCtx, blockX + blockW / 2 - 2, clampedTop + 4, 4, Math.max(2, clampedBot - clampedTop - 8), 2);
-        hwCtx.fill();
-        hwCtx.restore();
-      }
-
-      // Slider / Tap Head Cap (音游击打头块)
-      if (yBottom >= 6 && yBottom <= judgeY + 10) {
-        const capH = dur > 0.15 ? 14 : 16;
-        const capY = Math.min(judgeY - capH / 2 + 2, yBottom - capH);
-        hwCtx.save();
-        if (isHitting) {
-          hwCtx.shadowColor = info.color;
-          hwCtx.shadowBlur = 14;
+        tlCtx.beginPath();
+        const stepPx = 4;
+        let first = true;
+        for (let x = labelW; x <= W - rightPad; x += stepPx) {
+          const ts = sec + (x - playheadX) / pxPerSec;
+          const idx = Math.round(ts * rHz);
+          const v = idx >= 0 && idx < vals.length ? vals[idx] : 0;
+          const y = bandMid - v * maxHalfH;
+          if (first) { tlCtx.moveTo(x, y); first = false; }
+          else tlCtx.lineTo(x, y);
         }
-        hwCtx.fillStyle = isHitting ? "#ffffff" : info.color;
-        roundRect(hwCtx, blockX, Math.max(6, capY), blockW, capH, 5);
-        hwCtx.fill();
+        for (let x = W - rightPad; x >= labelW; x -= stepPx) {
+          const ts = sec + (x - playheadX) / pxPerSec;
+          const idx = Math.round(ts * rHz);
+          const v = idx >= 0 && idx < vals.length ? vals[idx] : 0;
+          const y = bandMid + v * maxHalfH;
+          tlCtx.lineTo(x, y);
+        }
+        tlCtx.closePath();
+        tlCtx.fillStyle = fillStyle;
+        tlCtx.fill();
+        tlCtx.restore();
+      };
 
-        // Crisp inner highlight bar
-        hwCtx.fillStyle = "rgba(255,255,255,0.65)";
-        roundRect(hwCtx, blockX + 4, Math.max(8, capY + 3), blockW - 8, 3, 2);
-        hwCtx.fill();
-        hwCtx.restore();
+      // Played side (left of playhead): vivid warm amber/gold
+      drawRibbonRange(labelW, playheadX, "rgba(245, 176, 65, 0.72)");
+      // Upcoming side (right of playhead): cool translucent slate-blue (exact reference feel!)
+      drawRibbonRange(playheadX, W - rightPad, "rgba(148, 163, 200, 0.48)");
+
+      // Glowing contact bead on playhead if sounding
+      const curIdx = Math.round(sec * rHz);
+      const curV = curIdx >= 0 && curIdx < vals.length ? vals[curIdx] : 0;
+      if (curV > 0.08) {
+        tlCtx.fillStyle = "#ffffff";
+        tlCtx.shadowColor = tr.activeColor || "#f5b041";
+        tlCtx.shadowBlur = 10;
+        tlCtx.beginPath();
+        tlCtx.arc(playheadX, bandMid, 4.5, 0, Math.PI * 2);
+        tlCtx.fill();
+        tlCtx.shadowBlur = 0;
       }
     }
+
+    // === TRACK KIND B: PITCH-TRACKED PIANO-ROLL HORIZONTAL BARS (Vocals & Bass) ===
+    else if (tr.kind === "pitch") {
+      // Subtle horizontal pitch guide lines
+      tlCtx.strokeStyle = "rgba(255,255,255,0.05)";
+      tlCtx.lineWidth = 1;
+      for (const f of [0.25, 0.5, 0.75]) {
+        tlCtx.beginPath();
+        tlCtx.moveTo(labelW, bandTop + bandH * f);
+        tlCtx.lineTo(W - rightPad, bandTop + bandH * f);
+        tlCtx.stroke();
+      }
+
+      const notes = tr.notes || [];
+      const minM = tr.minMidi ?? 40;
+      const maxM = Math.max(minM + 6, tr.maxMidi ?? 72);
+      const padV = 12;
+
+      // Binary search first visible note
+      let lo = 0, hi = notes.length - 1, sIdx = notes.length;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (notes[mid][1] >= minSec) { sIdx = mid; hi = mid - 1; }
+        else lo = mid + 1;
+      }
+
+      for (let k = sIdx; k < notes.length; k++) {
+        const [n0, n1, midi] = notes[k];
+        if (n0 > maxSec) break;
+        const x0 = playheadX + (n0 - sec) * pxPerSec;
+        const x1 = playheadX + (n1 - sec) * pxPerSec;
+        const barW = Math.max(6, x1 - x0);
+        const normP = Math.max(0, Math.min(1, (midi - minM) / (maxM - minM)));
+        const y = bandBot - padV - normP * (bandH - padV * 2);
+
+        const isActive = sec >= n0 && sec <= n1;
+        const isPast = n1 < sec;
+
+        // Draw note horizontal bar (split bright/dim right at playhead if currently crossing!)
+        if (isActive) {
+          // Played portion bright + glow
+          tlCtx.save();
+          tlCtx.fillStyle = tr.color;
+          tlCtx.shadowColor = tr.color;
+          tlCtx.shadowBlur = 10;
+          tlCtx.fillRect(x0, y - 2.6, Math.max(2, playheadX - x0), 5.2);
+          tlCtx.restore();
+          // Remaining tail slightly softer
+          tlCtx.fillStyle = tr.color;
+          tlCtx.globalAlpha = 0.45;
+          tlCtx.fillRect(playheadX, y - 2.2, Math.max(0, x1 - playheadX), 4.4);
+          tlCtx.globalAlpha = 1;
+          // Crisp white glowing bead at playhead intersection (just like reference image!)
+          tlCtx.save();
+          tlCtx.fillStyle = "#ffffff";
+          tlCtx.shadowColor = "#ffffff";
+          tlCtx.shadowBlur = 10;
+          tlCtx.beginPath();
+          tlCtx.arc(playheadX, y, 4.2, 0, Math.PI * 2);
+          tlCtx.fill();
+          tlCtx.restore();
+        } else {
+          tlCtx.fillStyle = tr.color;
+          tlCtx.globalAlpha = isPast ? 0.88 : 0.34;
+          tlCtx.fillRect(x0, y - 2.1, barW, 4.2);
+          // Tiny vertical attack tick at note start (signature detail from reference Bass track!)
+          tlCtx.fillRect(x0, y - 5.5, 1.6, 11);
+          tlCtx.globalAlpha = 1;
+        }
+      }
+    }
+
+    // === TRACK KIND C: 4-SUBLANE HORIZONTAL DRUM DASHES (Hi-Hat / Tom / Snare / Kick) ===
+    else if (tr.kind === "drums") {
+      const subCount = 4;
+      const laneColors = tr.laneColors || ["#7dd3fc", "#c4b5fd", "#f8fafc", "#fbbf24"];
+      const subLabels = tr.subLabels || ["镲", "嗵", "军", "底"];
+      const padV = 12;
+      const subStep = (bandH - padV * 2) / (subCount - 1);
+
+      // 4 crisp faint horizontal staff lines + subtle micro sub-labels right inside left edge
+      for (let li = 0; li < subCount; li++) {
+        const y = bandTop + padV + li * subStep;
+        tlCtx.strokeStyle = "rgba(255,255,255,0.09)";
+        tlCtx.lineWidth = 1;
+        tlCtx.beginPath();
+        tlCtx.moveTo(labelW, y);
+        tlCtx.lineTo(W - rightPad, y);
+        tlCtx.stroke();
+
+        tlCtx.fillStyle = "rgba(255,255,255,0.34)";
+        tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
+        tlCtx.textAlign = "left";
+        tlCtx.textBaseline = "middle";
+        tlCtx.fillText(subLabels[li], labelW + 6, y);
+      }
+
+      const hits = tr.hits || [];
+      let lo = 0, hi = hits.length - 1, sIdx = hits.length;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (hits[mid][0] >= minSec) { sIdx = mid; hi = mid - 1; }
+        else lo = mid + 1;
+      }
+
+      for (let k = sIdx; k < hits.length; k++) {
+        const [ht, laneIdx, inten] = hits[k];
+        if (ht > maxSec) break;
+        const x = playheadX + (ht - sec) * pxPerSec;
+        const y = bandTop + padV + laneIdx * subStep;
+        const dashW = 10 + inten * 8;
+        const isHitNow = Math.abs(ht - sec) < 0.045;
+        const isPast = ht < sec;
+
+        tlCtx.save();
+        if (isHitNow) {
+          tlCtx.fillStyle = "#ffffff";
+          tlCtx.shadowColor = laneColors[laneIdx];
+          tlCtx.shadowBlur = 12;
+          tlCtx.fillRect(x - dashW / 2, y - 3.2, dashW + 4, 6.4);
+        } else {
+          tlCtx.fillStyle = laneColors[laneIdx];
+          tlCtx.globalAlpha = isPast ? (0.55 + inten * 0.4) : (0.20 + inten * 0.16);
+          tlCtx.fillRect(x - dashW / 2, y - 2.2, dashW, 4.4);
+        }
+        tlCtx.restore();
+      }
+    }
+
+    tlCtx.restore();
   }
 
-  // 4. Draw Glowing Judgement Line (判定线)
-  hwCtx.save();
-  hwCtx.strokeStyle = "#ffffff";
-  hwCtx.shadowColor = accent;
-  hwCtx.shadowBlur = 10;
-  hwCtx.lineWidth = 2.5;
-  hwCtx.beginPath();
-  hwCtx.moveTo(padX - 2, judgeY);
-  hwCtx.lineTo(w - padX + 2, judgeY);
-  hwCtx.stroke();
-  hwCtx.restore();
+  // 3. Crisp Glowing Vertical White Playhead Line (spanning all tracks with top pinhead)
+  tlCtx.save();
+  tlCtx.strokeStyle = "rgba(255,255,255,0.92)";
+  tlCtx.shadowColor = accent;
+  tlCtx.shadowBlur = 10;
+  tlCtx.lineWidth = 2;
+  tlCtx.beginPath();
+  tlCtx.moveTo(playheadX, headerH - 4);
+  tlCtx.lineTo(playheadX, H - 6);
+  tlCtx.stroke();
 
-  // 5. Draw 4 Receptor Pads & Lane Labels below Judgement Line
-  for (let i = 0; i < laneCount; i++) {
-    const lane = HW_LANES[i];
-    const info = STEM_LABELS[lane] || { short: lane, color: "#38bdf8" };
-    const lx = padX + i * (laneW + laneGap);
-    const hit = laneHitState[i];
-    const sDb = DATA.envelopes.stemsDb[lane] ? sampleEnv(DATA.envelopes.stemsDb[lane], sec) : -75;
-    const isSilent = sDb <= -48;
-
-    // Receptor box
-    hwCtx.save();
-    if (hit > 0) {
-      hwCtx.shadowColor = info.color;
-      hwCtx.shadowBlur = 16;
-      hwCtx.fillStyle = info.color;
-      hwCtx.globalAlpha = 0.85;
-    } else {
-      hwCtx.fillStyle = isSilent ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.11)";
-      hwCtx.globalAlpha = 1;
-    }
-    roundRect(hwCtx, lx + 2, judgeY + 8, laneW - 4, 38, 8);
-    hwCtx.fill();
-    hwCtx.strokeStyle = hit > 0 ? "#ffffff" : (isSilent ? "rgba(255,255,255,0.12)" : info.color);
-    hwCtx.lineWidth = hit > 0 ? 2 : 1.2;
-    hwCtx.stroke();
-
-    // Hit burst ring right on judgement line
-    if (hit > 0) {
-      hwCtx.strokeStyle = "#ffffff";
-      hwCtx.globalAlpha = 0.9;
-      hwCtx.lineWidth = 2.5;
-      roundRect(hwCtx, lx + 4, judgeY - 7, laneW - 8, 14, 7);
-      hwCtx.stroke();
-    }
-
-    // Label text
-    hwCtx.globalAlpha = 1;
-    hwCtx.fillStyle = hit > 0 ? "#040812" : (isSilent ? "rgba(255,255,255,0.38)" : "#ffffff");
-    hwCtx.font = "800 15px 'Microsoft YaHei', 'PingFang SC', sans-serif";
-    hwCtx.textAlign = "center";
-    hwCtx.textBaseline = "middle";
-    hwCtx.fillText(isSilent ? `${info.short} 空` : info.short, lx + laneW / 2, judgeY + 27);
-    hwCtx.restore();
-  }
+  tlCtx.fillStyle = "#ffffff";
+  tlCtx.beginPath();
+  tlCtx.arc(playheadX, headerH - 4, 4, 0, Math.PI * 2);
+  tlCtx.fill();
+  tlCtx.restore();
 }
 
 function drawLoudnessCanvas(sec, accent) {
@@ -1100,10 +1218,7 @@ function drawLoudnessCanvas(sec, accent) {
     const norm = Math.max(0.04, Math.min(1, (db + 42) / 36));
     const bh = norm * (h - 10);
     const x = i * barW;
-    const isPast = x <= progX;
-    loudCtx.fillStyle = isPast
-      ? (db > -11.2 ? accent : "#38bdf8")
-      : "rgba(255,255,255,0.22)";
+    loudCtx.fillStyle = x <= progX ? (db > -11.2 ? accent : "#38bdf8") : "rgba(255,255,255,0.22)";
     loudCtx.fillRect(x, h - bh - 3, Math.max(1.8, barW - 1.2), bh);
   }
 
@@ -1114,12 +1229,10 @@ function drawLoudnessCanvas(sec, accent) {
 function renderFrame(sec) {
   sec = Math.max(0, Math.min(DUR, sec));
   const beatDur = 60 / BPM;
-  const barDur = beatDur * 4;
   const relBeat = Math.max(0, (sec - BEAT_OFFSET) / beatDur);
   const barNum = Math.floor(relBeat / 4) + 1;
   const beatInBar = Math.floor(relBeat) % 4;
 
-  // Beat Metronome Dots (4-beat pulse above highway)
   beatDotsDom.forEach((el, idx) => el.classList.toggle("now", idx === beatInBar));
 
   let secIdx = DATA.sections.findIndex((s) => sec >= s.startSec && sec < s.endSec);
@@ -1138,7 +1251,6 @@ function renderFrame(sec) {
     proofLabelEl.textContent = activeSec.proofLabel || "为什么这么好听？";
     proofLabelEl.style.color = accent;
     proofBodyEl.textContent = activeSec.proofBody || "";
-    offbeatNote.textContent = activeSec.offbeatLabel || "";
   }
 
   const cue = DATA.cues.find((c) => sec >= c.startSec && sec < c.endSec);
@@ -1148,7 +1260,7 @@ function renderFrame(sec) {
     heroTextEl.textContent = heroText;
   }
 
-  // Dedicated synced Chinese lyrics line (falls back cleanly to instrumental caption when no vocal)
+  // Synced Chinese/Japanese Lyrics
   const lyric = (DATA.lyrics || []).find((l) => sec >= l.startSec && sec < l.endSec);
   if (lyric) {
     subTextEl.textContent = lyric.zh || lyric.text || "";
@@ -1156,11 +1268,11 @@ function renderFrame(sec) {
     subNoteEl.textContent = lyric.jp || "";
   } else {
     subTextEl.textContent = activeSec?.instrumentalHint || "";
-    subTextEl.style.opacity = activeSec?.instrumentalHint ? "0.62" : "0";
+    subTextEl.style.opacity = activeSec?.instrumentalHint ? "0.6" : "0";
     subNoteEl.textContent = "";
   }
 
-  // Preserved Rhythm / Metronome Strip
+  // Preserved Rhythm Metronome Strip
   const rp = DATA.rhythmPatterns.find((p) => sec >= p.startSec && sec < p.endSec) || DATA.rhythmPatterns[0];
   if (rp) {
     rhythmInstEl.textContent = rp.instrument;
@@ -1180,10 +1292,10 @@ function renderFrame(sec) {
     rhythmPatternEl.innerHTML = html;
   }
 
-  // Draw Rhythm-Game Highway
-  drawHighway(sec, accent);
+  // Draw Full-Width Horizontal Multi-Track Timeline
+  drawTimeline(sec, accent);
 
-  // Inline Chord Progression Strip
+  // Beat-Highlighted Chord Strip
   const cg = DATA.chordGroups.find((g) => sec >= g.startSec && sec < g.endSec);
   if (cg) {
     if (cg.id !== lastChordGroupKey) {
@@ -1201,73 +1313,48 @@ function renderFrame(sec) {
     chordStripEl.innerHTML = "";
   }
 
-  // Live 10Hz Envelopes
-  const curDb = sampleEnv(DATA.envelopes.mixDb, sec);
-  const curSideMid = sampleEnv(DATA.envelopes.sideMidDb, sec);
-  const curCent = sampleEnv(DATA.envelopes.centroidHz, sec);
-
+  // Live Stem Chips
   let activeCount = 0;
   for (const s of displayOrder) {
     const sDb = sampleEnv(DATA.envelopes.stemsDb[s], sec);
     const isOn = sDb > -48.0;
     if (isOn) activeCount += 1;
-    const pct = isOn ? Math.max(8, Math.min(100, ((sDb + 50) / 40) * 100)) : 0;
+    const pct = isOn ? Math.max(10, Math.min(100, ((sDb + 50) / 40) * 100)) : 0;
     stemDom[s].fill.style.width = `${pct.toFixed(1)}%`;
-    stemDom[s].state.textContent = isOn ? "响着" : "静音";
-    stemDom[s].state.className = `stem-state ${isOn ? "on" : "mute"}`;
-    stemDom[s].row.style.opacity = isOn ? "1" : "0.48";
+    stemDom[s].tag.textContent = isOn ? "响" : "静音";
+    stemDom[s].chip.classList.toggle("muted", !isOn);
   }
-  stemsCountEl.textContent = `正在响 ${activeCount} / ${displayOrder.length} 件`;
+  stemsCountEl.textContent = `在响 ${activeCount}/${displayOrder.length} 件`;
 
-  // Loudness Canvas & Accessible Mood Tag
+  // Loudness & Soundbox Deck
+  const curDb = sampleEnv(DATA.envelopes.mixDb, sec);
+  const curSideMid = sampleEnv(DATA.envelopes.sideMidDb, sec);
+  const curCent = sampleEnv(DATA.envelopes.centroidHz, sec);
+
   drawLoudnessCanvas(sec, accent);
   liveDbVal.textContent = curDb > -68 ? curDb.toFixed(1) : "-∞";
   vuBarFill.style.width = `${Math.max(2, Math.min(100, ((curDb + 44) / 36) * 100)).toFixed(1)}%`;
-  if (curDb > -10.8) {
-    deltaBadge.textContent = "火力全开";
-    deltaBadge.style.color = accent;
-  } else if (curDb < -22.0) {
-    deltaBadge.textContent = "极轻放空";
-    deltaBadge.style.color = "#38bdf8";
-  } else {
-    deltaBadge.textContent = "克制铺垫";
-    deltaBadge.style.color = "rgba(255,255,255,0.8)";
-  }
+  if (curDb > -10.8) { deltaBadge.textContent = "火力全开"; deltaBadge.style.color = accent; }
+  else if (curDb < -22.0) { deltaBadge.textContent = "极轻放空"; deltaBadge.style.color = "#38bdf8"; }
+  else { deltaBadge.textContent = "克制铺垫"; deltaBadge.style.color = "rgba(255,255,255,0.8)"; }
 
   const tz = activeSec?.tensionZ ?? 0;
-  if (tz >= 0.45) {
-    tensionReadout.textContent = "情绪热度：高潮爆发";
-    tensionReadout.style.color = accent;
-  } else if (tz <= -0.7) {
-    tensionReadout.textContent = "情绪热度：彻底放空";
-    tensionReadout.style.color = "#38bdf8";
-  } else if (tz < -0.1) {
-    tensionReadout.textContent = "情绪热度：压抑克制";
-    tensionReadout.style.color = "#94a3b8";
-  } else {
-    tensionReadout.textContent = "情绪热度：加速推高";
-    tensionReadout.style.color = "#f59e0b";
-  }
+  if (tz >= 0.45) { tensionReadout.textContent = "情绪热度：高潮爆发"; tensionReadout.style.color = accent; }
+  else if (tz <= -0.7) { tensionReadout.textContent = "情绪热度：彻底放空"; tensionReadout.style.color = "#38bdf8"; }
+  else if (tz < -0.1) { tensionReadout.textContent = "情绪热度：压抑克制"; tensionReadout.style.color = "#94a3b8"; }
+  else { tensionReadout.textContent = "情绪热度：加速推高"; tensionReadout.style.color = "#f59e0b"; }
 
-  // Accessible Soundbox Width & Brightness
   const wNorm = Math.max(0.08, Math.min(0.96, (curSideMid + 24) / 16));
   widthCapsule.style.width = `${(wNorm * 100).toFixed(1)}%`;
   if (curSideMid <= -16.5) {
-    widthStateTag.textContent = "收在正中间（紧绷）";
-    widthStateTag.style.color = "#38bdf8";
-    widthVal.textContent = "窄如单声道";
+    widthStateTag.textContent = "收在正中间（紧绷）"; widthStateTag.style.color = "#38bdf8"; widthVal.textContent = "窄如单声道";
   } else if (curSideMid >= -11.0) {
-    widthStateTag.textContent = "瞬间铺满双耳（辽阔）";
-    widthStateTag.style.color = accent;
-    widthVal.textContent = "立体声全开";
+    widthStateTag.textContent = "瞬间铺满双耳（辽阔）"; widthStateTag.style.color = accent; widthVal.textContent = "立体声全开";
   } else {
-    widthStateTag.textContent = "正在慢慢打开";
-    widthStateTag.style.color = "#f59e0b";
-    widthVal.textContent = "中等宽广";
+    widthStateTag.textContent = "正在慢慢打开"; widthStateTag.style.color = "#f59e0b"; widthVal.textContent = "中等宽广";
   }
 
-  const bPct = Math.max(4, Math.min(100, ((curCent - 600) / 2000) * 100));
-  brightFill.style.width = `${bPct.toFixed(1)}%`;
+  brightFill.style.width = `${Math.max(4, Math.min(100, ((curCent - 600) / 2000) * 100)).toFixed(1)}%`;
   brightVal.textContent = curCent < 1350 ? "暗暖柔和" : curCent > 2050 ? "清亮通透" : "温暖适中";
 
   vocalVal.textContent = activeSec?.vocalLabel || "纯乐器演奏";
@@ -1377,9 +1464,9 @@ requestAnimationFrame(loop);
 
 
 def build_html_preview(song_dir: Path, cues_path: Path, out_html: Path) -> Path:
-    """Combine 10Hz real stem envelopes + real note sliders + Style-A cues into a standalone 16:9 HTML preview."""
+    """Combine real stem pitch bars, waveform ribbons, drum sublanes, 10Hz envelopes & cues into preview.html."""
     cues_data = json.loads(cues_path.read_text(encoding="utf-8"))
-    envelopes = extract_10hz_envelopes_and_notes(song_dir, hz=10)
+    envelopes = extract_preview_payload(song_dir, hz=10)
 
     payload = {
         "meta": cues_data["meta"],
