@@ -267,25 +267,93 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     position: absolute; top: 232px; left: 0; width: 1920px; height: 548px;
   }
 
-  /* Middle Top Row: Preserved Borderless Metronome (Left) + Borderless Live Stem Bar (Right) */
+  /* Middle Top Row: Sleek Borderless Studio Beat Sequencer (Left) + Live Stem Bar (Right) */
   .mid-top-row {
-    position: absolute; top: 10px; left: 60px; right: 60px; height: 74px;
+    position: absolute; top: 8px; left: 60px; right: 60px; height: 82px;
     display: flex; justify-content: space-between; align-items: center;
     z-index: 4;
   }
-  .rhythm-box { display: flex; flex-direction: column; gap: 2px; }
-  .rhythm-head { display: flex; align-items: center; gap: 10px; }
-  .rhythm-inst { font-size: 22px; font-weight: 900; color: #ffffff; }
-  .rhythm-tag { font-size: 14px; font-weight: 800; color: var(--cyan); }
-  .beat-dots { display: flex; gap: 6px; margin-left: 6px; }
-  .beat-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,0.22); transition: transform 0.05s ease; }
-  .beat-dot.now { background: var(--accent); transform: scale(1.38); box-shadow: 0 0 10px var(--accent); }
-  #rhythmPattern {
-    font-family: var(--font-mono); font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.1; white-space: pre;
+  .rhythm-box { display: flex; flex-direction: column; gap: 9px; }
+  .rhythm-head { display: flex; align-items: center; gap: 12px; }
+  .rhythm-inst { font-size: 20px; font-weight: 900; color: #ffffff; letter-spacing: 0.4px; }
+  .rhythm-sep { color: rgba(255,255,255,0.38); font-weight: 700; font-size: 14px; }
+  .rhythm-tag { font-size: 14px; font-weight: 800; color: var(--cyan); letter-spacing: 0.4px; }
+
+  /* 4-Beat Studio Pulse Capsules */
+  .beat-pills {
+    display: flex; align-items: center; gap: 7px; margin-left: 8px;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.92));
   }
-  .rp-char { display: inline-block; transition: transform 0.05s linear; }
-  .rp-char.lit { color: var(--accent); transform: scale(1.18); }
-  .rp-char.div { color: rgba(255,255,255,0.45); }
+  .beat-pill {
+    display: flex; align-items: center; gap: 5px;
+    opacity: 0.42; transition: opacity 0.06s ease, transform 0.06s ease;
+  }
+  .beat-pill-num {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.75);
+  }
+  .beat-pill-bar {
+    width: 22px; height: 5px; border-radius: 999px;
+    background: rgba(255,255,255,0.36); transition: background 0.06s ease, width 0.06s ease;
+  }
+  .beat-pill.now { opacity: 1; transform: translateY(-1px); }
+  .beat-pill.now .beat-pill-num { color: #ffffff; }
+  .beat-pill.now .beat-pill-bar {
+    width: 28px; background: var(--accent);
+    box-shadow: 0 0 12px var(--accent), 0 0 4px #ffffff;
+  }
+
+  /* Visual 16-Step Studio Groove Sequencer (replaces raw ASCII text) */
+  #rhythmPattern {
+    display: flex; align-items: center; gap: 9px; height: 28px;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.92));
+  }
+  .rp-step {
+    position: relative; width: 12px; height: 24px;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform 0.05s ease;
+  }
+  .rp-step.beat-gap { margin-left: 7px; }
+  .rp-step .rp-glyph {
+    border-radius: 999px; transition: all 0.05s ease;
+  }
+  /* x = strong hit / kick / downbeat */
+  .rp-step.hit-x .rp-glyph {
+    width: 8px; height: 20px; background: rgba(255,255,255,0.88);
+  }
+  /* o = snare / backbeat / open accent */
+  .rp-step.hit-o .rp-glyph {
+    width: 8px; height: 14px; background: #38bdf8;
+  }
+  /* + = bright cymbal / syncopated spark */
+  .rp-step.hit-p .rp-glyph {
+    width: 8px; height: 22px; background: #fde047;
+  }
+  /* - = rest / subdivision pulse dot */
+  .rp-step.hit-r .rp-glyph {
+    width: 5px; height: 5px; background: rgba(255,255,255,0.34);
+  }
+  /* Active sweeping playhead highlight */
+  .rp-step.lit { transform: scale(1.24); }
+  .rp-step.lit.hit-x .rp-glyph {
+    background: var(--accent); height: 24px; width: 10px;
+    box-shadow: 0 0 14px var(--accent), 0 0 4px #ffffff;
+  }
+  .rp-step.lit.hit-o .rp-glyph {
+    background: #ffffff; height: 20px; width: 10px;
+    box-shadow: 0 0 14px #38bdf8, 0 0 5px #ffffff;
+  }
+  .rp-step.lit.hit-p .rp-glyph {
+    background: #ffffff; height: 25px; width: 10px;
+    box-shadow: 0 0 16px #fde047, 0 0 5px #ffffff;
+  }
+  .rp-step.lit.hit-r .rp-glyph {
+    width: 7px; height: 7px; background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+  }
+  .rp-div {
+    width: 2px; height: 18px; border-radius: 999px; margin: 0 5px;
+    background: rgba(255,255,255,0.28);
+  }
 
   /* Borderless compact horizontal "谁在响?" live stem bar */
   .stems-pillbar {
@@ -305,43 +373,41 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .stem-chip-tag { font-size: 12px; font-weight: 800; color: rgba(255,255,255,0.88); min-width: 26px; text-align: right; }
   .stem-chip.muted .stem-chip-tag { color: #fb7185; }
 
-  /* === FULL-WIDTH BORDERLESS MULTI-TRACK TIMELINE ===
-     Compact Left Opaque (0..14%) -> Smooth Gradient (14..38%) -> Highly Transparent Mid-Right (38..100%)! */
+  /* === LEFT-HALF BORDERLESS MULTI-TRACK TIMELINE (0..960px ONLY; RIGHT HALF 100% CLEAR) ===
+     Compact Left Opaque (0..10% of screen) -> Smooth Fade -> Completely Gone at Screen Center (50% = 960px)! */
   .timeline-band {
     position: absolute;
-    top: 90px; left: 0; width: 1920px; height: 378px;
+    top: 96px; left: 0; width: 960px; height: 372px;
     background: linear-gradient(
       90deg,
-      rgba(9, 13, 22, 0.98) 0%,
-      rgba(9, 13, 22, 0.96) 13%,
-      rgba(9, 13, 22, 0.50) 26%,
-      rgba(9, 13, 22, 0.16) 44%,
-      rgba(9, 13, 22, 0.05) 68%,
+      rgba(9, 13, 22, 0.96) 0%,
+      rgba(9, 13, 22, 0.94) 19%,
+      rgba(9, 13, 22, 0.58) 33%,
+      rgba(9, 13, 22, 0.18) 64%,
+      rgba(9, 13, 22, 0.00) 96%,
       rgba(9, 13, 22, 0.00) 100%
     );
     overflow: hidden;
   }
 
-  /* Canvas opacity gradient: opaque on left (0..18%) -> smooth ramp (18..48%) -> airy transparent right (48..100%) */
+  /* Canvas opacity gradient: crisp around labels & left-shifted playhead (0..32%), fading to 0% right at center (960px) */
   #timelineCanvas {
-    width: 1920px; height: 378px; display: block;
+    width: 960px; height: 372px; display: block;
     -webkit-mask-image: linear-gradient(
       90deg,
       rgba(0,0,0,1.0) 0%,
-      rgba(0,0,0,1.0) 16%,
-      rgba(0,0,0,0.86) 28%,
-      rgba(0,0,0,0.46) 48%,
-      rgba(0,0,0,0.28) 76%,
-      rgba(0,0,0,0.20) 100%
+      rgba(0,0,0,1.0) 32%,
+      rgba(0,0,0,0.68) 54%,
+      rgba(0,0,0,0.28) 78%,
+      rgba(0,0,0,0.00) 100%
     );
     mask-image: linear-gradient(
       90deg,
       rgba(0,0,0,1.0) 0%,
-      rgba(0,0,0,1.0) 16%,
-      rgba(0,0,0,0.86) 28%,
-      rgba(0,0,0,0.46) 48%,
-      rgba(0,0,0,0.28) 76%,
-      rgba(0,0,0,0.20) 100%
+      rgba(0,0,0,1.0) 32%,
+      rgba(0,0,0,0.68) 54%,
+      rgba(0,0,0,0.28) 78%,
+      rgba(0,0,0,0.00) 100%
     );
   }
 
@@ -493,12 +559,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="rhythm-box">
           <div class="rhythm-head">
             <span class="rhythm-inst halo" id="rhythmInst">节奏型</span>
+            <span class="rhythm-sep halo">·</span>
             <span class="rhythm-tag halo" id="rhythmTag">节拍步进</span>
-            <div class="beat-dots" id="beatDots">
-              <span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span><span class="beat-dot"></span>
+            <div class="beat-pills" id="beatDots">
+              <div class="beat-pill"><span class="beat-pill-num">1</span><span class="beat-pill-bar"></span></div>
+              <div class="beat-pill"><span class="beat-pill-num">2</span><span class="beat-pill-bar"></span></div>
+              <div class="beat-pill"><span class="beat-pill-num">3</span><span class="beat-pill-bar"></span></div>
+              <div class="beat-pill"><span class="beat-pill-num">4</span><span class="beat-pill-bar"></span></div>
             </div>
           </div>
-          <div id="rhythmPattern" class="halo"></div>
+          <div id="rhythmPattern"></div>
         </div>
 
         <div class="stems-pillbar" id="stemsPillbar">
@@ -506,9 +576,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- Borderless Full-Width Horizontal Multi-Track Timeline -->
+      <!-- Borderless Left-Half Multi-Track MIDI Timeline (Vanishes cleanly at screen center 960px) -->
       <div class="timeline-band">
-        <canvas id="timelineCanvas" width="1920" height="378"></canvas>
+        <canvas id="timelineCanvas" width="960" height="372"></canvas>
       </div>
 
       <div class="chord-strip" id="chordStrip"></div>
@@ -622,7 +692,7 @@ const heroTextEl = document.getElementById("heroText");
 const rhythmInstEl = document.getElementById("rhythmInst");
 const rhythmTagEl = document.getElementById("rhythmTag");
 const rhythmPatternEl = document.getElementById("rhythmPattern");
-const beatDotsDom = document.querySelectorAll("#beatDots .beat-dot");
+const beatDotsDom = document.querySelectorAll("#beatDots .beat-pill");
 const stemsPillbar = document.getElementById("stemsPillbar");
 const stemsCountEl = document.getElementById("stemsCount");
 const tlCanvas = document.getElementById("timelineCanvas");
@@ -739,32 +809,31 @@ function safeAccentColor(hex) {
   return hex || "#ff2a9d";
 }
 
-// === FULL-WIDTH BORDERLESS MULTI-TRACK TIMELINE ===
+// === LEFT-HALF BORDERLESS MULTI-TRACK MIDI TIMELINE (0..960px; RIGHT HALF 100% CLEAR) ===
 function drawTimeline(sec, accent) {
-  const W = tlCanvas.width;   // 1920
-  const H = tlCanvas.height;  // 378
+  const W = tlCanvas.width;   // 960 (left 50% of 1920px stage)
+  const H = tlCanvas.height;  // 372
   tlCtx.clearRect(0, 0, W, H);
 
-  const labelW = 176;
-  const headerH = 34;
-  const rightPad = 24;
-  const plotW = W - labelW - rightPad;
+  const labelW = 160;
+  const headerH = 32;
+  const plotW = W - labelW;
 
-  // Playhead shifted left into the bright zone (~27% of screen) so mid-right is airy & transparent
-  const playheadX = labelW + plotW * 0.23;
+  // Compact left history gap = 130px (~1/3 of prior 396px), placing playhead cleanly at x=290px (15.1% of 1920px)
+  const playheadX = labelW + 130;
   const beatDur = 60 / BPM;
   const barDur = beatDur * 4;
-  const pxPerBar = plotW / 3.6;
+  const pxPerBar = 360;
   const pxPerSec = pxPerBar / barDur;
   const minSec = sec - (playheadX - labelW) / pxPerSec - 0.5;
   const maxSec = sec + (W - playheadX) / pxPerSec + 0.5;
 
   // 1. Measure Ruler ("小节") & Subtle Vertical Barlines
   tlCtx.fillStyle = "rgba(255,255,255,0.58)";
-  tlCtx.font = "700 14px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+  tlCtx.font = "700 13px 'Microsoft YaHei', 'PingFang SC', sans-serif";
   tlCtx.textAlign = "right";
   tlCtx.textBaseline = "middle";
-  tlCtx.fillText("小节", labelW - 24, headerH / 2 + 2);
+  tlCtx.fillText("小节", labelW - 22, headerH / 2 + 2);
 
   const firstBar = Math.max(1, Math.floor((minSec - BEAT_OFFSET) / barDur) + 1);
   const lastBar = Math.max(firstBar, Math.ceil((maxSec - BEAT_OFFSET) / barDur) + 1);
@@ -772,25 +841,25 @@ function drawTimeline(sec, accent) {
   for (let b = firstBar; b <= lastBar; b++) {
     const bt = BEAT_OFFSET + (b - 1) * barDur;
     const x = playheadX + (bt - sec) * pxPerSec;
-    if (x < labelW || x > W - rightPad) continue;
+    if (x < labelW || x > W) continue;
 
-    tlCtx.strokeStyle = "rgba(255,255,255,0.10)";
+    tlCtx.strokeStyle = "rgba(255,255,255,0.11)";
     tlCtx.lineWidth = 1;
     tlCtx.beginPath();
     tlCtx.moveTo(x, headerH);
     tlCtx.lineTo(x, H - 6);
     tlCtx.stroke();
 
-    tlCtx.fillStyle = x <= playheadX ? "rgba(255,255,255,0.80)" : "rgba(255,255,255,0.44)";
-    tlCtx.font = "700 14px 'JetBrains Mono', Consolas, monospace";
+    tlCtx.fillStyle = x <= playheadX ? "rgba(255,255,255,0.84)" : "rgba(255,255,255,0.48)";
+    tlCtx.font = "700 13px 'JetBrains Mono', Consolas, monospace";
     tlCtx.textAlign = "left";
-    tlCtx.fillText(String(b), x + 6, headerH / 2 + 2);
+    tlCtx.fillText(String(b), x + 5, headerH / 2 + 2);
   }
 
   // 2. Track Rows
   const weights = TRACKS.map((tr) => (tr.kind === "drums" ? 1.15 : tr.poly ? 1.2 : 0.95));
   const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-  const availH = H - headerH - 10;
+  const availH = H - headerH - 8;
 
   let curY = headerH + 4;
   for (let tIdx = 0; tIdx < TRACKS.length; tIdx++) {
@@ -806,26 +875,41 @@ function drawTimeline(sec, accent) {
       tlCtx.lineWidth = 1;
       tlCtx.beginPath();
       tlCtx.moveTo(labelW, bandTop);
-      tlCtx.lineTo(W - rightPad, bandTop);
+      tlCtx.lineTo(W, bandTop);
       tlCtx.stroke();
     }
 
     const sDb = DATA.envelopes.stemsDb[tr.id] ? sampleEnv(DATA.envelopes.stemsDb[tr.id], sec) : -75;
     const isTrackSilent = sDb <= -48;
 
-    // Left Track Label (sits cleanly inside compact opaque left zone)
+    // Left Track Label (for drums, reserve right edge of labelW for 镲/嗵/军/底 so the 130px lane stays 100% clear)
+    const labelRightX = tr.kind === "drums" ? (labelW - 32) : (labelW - 22);
     tlCtx.save();
     tlCtx.fillStyle = isTrackSilent ? "rgba(255,255,255,0.34)" : tr.color;
-    tlCtx.font = "800 18px 'Microsoft YaHei', 'PingFang SC', sans-serif";
+    tlCtx.font = "800 17px 'Microsoft YaHei', 'PingFang SC', sans-serif";
     tlCtx.textAlign = "right";
     tlCtx.textBaseline = "middle";
-    tlCtx.fillText(tr.label, labelW - 24, bandMid);
+    tlCtx.fillText(tr.label, labelRightX, bandMid);
     if (isTrackSilent) {
-      tlCtx.fillStyle = "rgba(251,113,133,0.78)";
+      tlCtx.fillStyle = "rgba(251,113,133,0.80)";
       tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
-      tlCtx.fillText("静音", labelW - 24, bandMid + 17);
+      tlCtx.fillText("静音", labelRightX, bandMid + 17);
     }
     tlCtx.restore();
+
+    if (tr.kind === "drums") {
+      const subLabels = tr.subLabels || ["镲", "嗵", "军", "底"];
+      const padV = 11;
+      const subStep = (bandH - padV * 2) / 3;
+      for (let li = 0; li < 4; li++) {
+        const y = bandTop + padV + li * subStep;
+        tlCtx.fillStyle = "rgba(255,255,255,0.46)";
+        tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
+        tlCtx.textAlign = "right";
+        tlCtx.textBaseline = "middle";
+        tlCtx.fillText(subLabels[li], labelW - 10, y);
+      }
+    }
 
     tlCtx.save();
     tlCtx.beginPath();
@@ -839,7 +923,7 @@ function drawTimeline(sec, accent) {
       for (const f of [0.25, 0.5, 0.75]) {
         tlCtx.beginPath();
         tlCtx.moveTo(labelW, bandTop + bandH * f);
-        tlCtx.lineTo(W - rightPad, bandTop + bandH * f);
+        tlCtx.lineTo(W, bandTop + bandH * f);
         tlCtx.stroke();
       }
 
@@ -877,7 +961,7 @@ function drawTimeline(sec, accent) {
           tlCtx.restore();
 
           tlCtx.fillStyle = tr.color;
-          tlCtx.globalAlpha = 0.45;
+          tlCtx.globalAlpha = 0.52;
           tlCtx.fillRect(playheadX, y - thickness * 0.5, Math.max(0, x1 - playheadX), thickness);
           tlCtx.globalAlpha = 1;
 
@@ -891,9 +975,8 @@ function drawTimeline(sec, accent) {
           tlCtx.restore();
         } else {
           tlCtx.fillStyle = tr.color;
-          tlCtx.globalAlpha = isPast ? (0.48 + inten * 0.46) : (0.22 + inten * 0.24);
+          tlCtx.globalAlpha = isPast ? (0.50 + inten * 0.44) : (0.34 + inten * 0.30);
           tlCtx.fillRect(x0, y - thickness / 2, barW, thickness);
-          // Crisp attack vertical tick (matches reference Bass/Guitar articulation)
           tlCtx.fillRect(x0, y - thickness - 2, 1.5, thickness * 2 + 4);
           tlCtx.globalAlpha = 1;
         }
@@ -904,7 +987,6 @@ function drawTimeline(sec, accent) {
     else if (tr.kind === "drums") {
       const subCount = 4;
       const laneColors = tr.laneColors || ["#7dd3fc", "#c4b5fd", "#f8fafc", "#fbbf24"];
-      const subLabels = tr.subLabels || ["镲", "嗵", "军", "底"];
       const padV = 11;
       const subStep = (bandH - padV * 2) / (subCount - 1);
 
@@ -914,14 +996,8 @@ function drawTimeline(sec, accent) {
         tlCtx.lineWidth = 1;
         tlCtx.beginPath();
         tlCtx.moveTo(labelW, y);
-        tlCtx.lineTo(W - rightPad, y);
+        tlCtx.lineTo(W, y);
         tlCtx.stroke();
-
-        tlCtx.fillStyle = "rgba(255,255,255,0.42)";
-        tlCtx.font = "700 11px 'Microsoft YaHei', sans-serif";
-        tlCtx.textAlign = "left";
-        tlCtx.textBaseline = "middle";
-        tlCtx.fillText(subLabels[li], labelW + 6, y);
       }
 
       const hits = tr.hits || [];
@@ -951,7 +1027,7 @@ function drawTimeline(sec, accent) {
           tlCtx.fillRect(x - dashW / 2, y - 3.2, dashW + 4, 6.4);
         } else {
           tlCtx.fillStyle = baseColor;
-          tlCtx.globalAlpha = isPast ? (0.58 + inten * 0.38) : (0.24 + inten * 0.22);
+          tlCtx.globalAlpha = isPast ? (0.58 + inten * 0.38) : (0.36 + inten * 0.28);
           tlCtx.fillRect(x - dashW / 2, y - (isCrash ? 2.8 : 2.2), dashW, isCrash ? 5.6 : 4.4);
         }
         tlCtx.restore();
@@ -961,20 +1037,26 @@ function drawTimeline(sec, accent) {
     tlCtx.restore();
   }
 
-  // 3. Glowing Vertical White Playhead
+  // 3. Sleek Beat-Pulsing Vertical Playhead Line (shifted left to x=290px)
+  const beatFrac = ((sec - BEAT_OFFSET) / beatDur) % 1;
+  const pulse = Math.max(0, 1 - Math.abs(beatFrac < 0 ? beatFrac + 1 : beatFrac) * 4.5);
   tlCtx.save();
-  tlCtx.strokeStyle = "rgba(255,255,255,0.92)";
+  const lineGrad = tlCtx.createLinearGradient(0, headerH - 4, 0, H - 4);
+  lineGrad.addColorStop(0, "rgba(255,255,255,0.98)");
+  lineGrad.addColorStop(0.85, "rgba(255,255,255,0.88)");
+  lineGrad.addColorStop(1, "rgba(255,255,255,0.22)");
+  tlCtx.strokeStyle = lineGrad;
   tlCtx.shadowColor = accent;
-  tlCtx.shadowBlur = 10;
-  tlCtx.lineWidth = 2;
+  tlCtx.shadowBlur = 10 + pulse * 12;
+  tlCtx.lineWidth = 2 + pulse * 0.8;
   tlCtx.beginPath();
   tlCtx.moveTo(playheadX, headerH - 4);
-  tlCtx.lineTo(playheadX, H - 6);
+  tlCtx.lineTo(playheadX, H - 4);
   tlCtx.stroke();
 
   tlCtx.fillStyle = "#ffffff";
   tlCtx.beginPath();
-  tlCtx.arc(playheadX, headerH - 4, 4, 0, Math.PI * 2);
+  tlCtx.arc(playheadX, headerH - 4, 3.8 + pulse * 1.4, 0, Math.PI * 2);
   tlCtx.fill();
   tlCtx.restore();
 }
@@ -1055,10 +1137,15 @@ function renderFrame(sec) {
     let cursor = -1;
     let html = "";
     for (const ch of rp.pattern) {
-      if (ch === "|") html += `<span class="rp-char div">|</span>`;
-      else {
+      if (ch === "|") {
+        html += `<span class="rp-div"></span>`;
+      } else {
         cursor += 1;
-        html += `<span class="rp-char ${cursor === activeStep ? "lit" : ""}">${ch}</span>`;
+        const low = ch.toLowerCase();
+        const kindCls = low === "x" ? "hit-x" : low === "o" ? "hit-o" : low === "+" ? "hit-p" : "hit-r";
+        const gapCls = (cursor > 0 && cursor % 4 === 0 && cursor !== 8) ? "beat-gap" : "";
+        const litCls = cursor === activeStep ? "lit" : "";
+        html += `<span class="rp-step ${kindCls} ${gapCls} ${litCls}"><span class="rp-glyph"></span></span>`;
       }
     }
     rhythmPatternEl.innerHTML = html;
