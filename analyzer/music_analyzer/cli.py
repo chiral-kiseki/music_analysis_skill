@@ -15,6 +15,7 @@ from rich.table import Table
 from .audio_io import PREMIERE_SR, get_ffmpeg_exe, save_wav
 from .clips import render_excerpt
 from .features import analyze_song_directory, import_midi_notes
+from .html_preview import build_html_preview
 from .metrics import compute_song_metrics, export_listening_previews
 from .schema import (
     AudioAssets,
@@ -260,6 +261,23 @@ def metrics_cmd(
     if export_previews:
         previews = export_listening_previews(song_dir)
         console.print(f"[green]Exported {len(previews)} lightweight stem preview MP3(s)[/] under {song_dir / 'cache' / 'previews'}")
+
+
+@app.command("export-html")
+def export_html_cmd(
+    song_dir: Path = typer.Argument(..., help="Song directory containing stems/ and style_a_cues.json"),
+    cues: Optional[Path] = typer.Option(None, "--cues", help="Path to Style-A cues JSON (defaults to <song_dir>/style_a_cues.json)"),
+    out: Optional[Path] = typer.Option(None, "--out", help="Output HTML path (defaults to <song_dir>/preview.html)"),
+) -> None:
+    """Build a standalone 16:9 interactive HTML preview (Pure Black / Green Screen + real 10Hz Loudness/Soundbox/Stem meters)."""
+    cues_path = cues or (song_dir / "style_a_cues.json")
+    out_path = out or (song_dir / "preview.html")
+    if not cues_path.is_file():
+        raise typer.BadParameter(f"Cues JSON not found: {cues_path}")
+    console.print(f"[bold cyan]Building 16:9 interactive HTML preview[/] from {cues_path} ...")
+    written = build_html_preview(song_dir=song_dir, cues_path=cues_path, out_html=out_path)
+    size_kb = written.stat().st_size / 1024
+    console.print(f"[bold green]Ready:[/] {written} ({size_kb:.1f} KB)")
 
 
 @app.command("create-demo")
