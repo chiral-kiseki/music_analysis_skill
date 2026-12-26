@@ -1,6 +1,6 @@
 # 视觉与后期合成规范（Visual Style Guide）
 
-面向 **Adobe Premiere Pro（主剪辑）+ 剪映（字幕辅助）**，以 `BV1dsqEBBE8Z` 为画面构图骨架，按需融合 `BV1M1486MEX1` 的深度乐理组件。
+面向 **Adobe Premiere Pro（主剪辑）+ 剪映（字幕辅助）**，默认采用 **风格 A（参考 `BV1dsqEBBE8Z` 极简技术短评 + 电影宽屏上下安全区）** 作为主视觉骨架，仅在关键乐理/鼓点/分轨节点按需弹出 `BV1M1486MEX1` 风格的深度量化组件。
 
 ---
 

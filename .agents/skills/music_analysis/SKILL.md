@@ -1,97 +1,105 @@
 ---
 name: music_analysis
 description: >-
-  End-to-end music breakdown analysis (melody, drums, 6-stem separation, harmony)
-  and Premiere Pro / Jianying (剪映) ready Remotion visualization pipeline.
-  Use when the user asks to analyze a song's melody, drum groove, or arrangement,
-  isolate/slow down stems or sections, write a breakdown script, or generate
-  beat-synced alpha/green-screen music animations (scrolling 5-line staff, drum
-  16th-note grid, multi-track stem matrix, letterbox commentary & rhythm strips).
+  Research-backed technical music breakdown (MIR + popular musicology: melody/expectation,
+  groove/syncopation, form-as-harmony, 3D soundbox/6-stem orchestration, parametric tension)
+  producing Style-A real-time director's commentary scripts first, and Premiere Pro / Jianying
+  ready Remotion overlays on demand. Use when analyzing a song's melody, drum groove, bass/guitar
+  arrangement, harmony, or soundbox dynamics, isolating/slowing stems, writing Style-A breakdown
+  scripts, or rendering alpha/green-screen beat-synced visualizations.
 ---
 
-# `music_analysis` Workspace Skill (v0.1 Scaffold)
+# `music_analysis` Workspace Skill (v0.2 Technical Edition)
 
-> **Status**: v0.1 baseline scaffolded alongside the repository toolchain. Refine this skill and its `references/` after each real song breakdown as patterns stabilize.
-> **Governance**: Always obey `AGENTS.md` and `docs/AI_WORKFLOW_RULES.md` (step-by-step logging, analysis-first gate, local-only Git, on-demand code backup).
-> **CRITICAL EXECUTION GATE**: **NEVER generate or render animations on Step 1.** Always complete **Stage A (Phases 0–2: audio analysis + written breakdown script `analysis.md`)** and present it to the user first. Only proceed to **Stage B (Phases 3–4: animation timeline curation & Remotion rendering)** when the user explicitly requests generating animations!
-
----
-
-## Standard End-to-End Workflow
-
-### Phase 0: Session Onboarding & Song Workspace Setup
-1. Read `handoffs/LATEST_HANDOFF.md` and the latest `worklog/YYYY-MM-DD.md`.
-2. Scaffold a clean song directory (raw audio in `songs/<slug>/raw/` is **strictly immutable**):
-   ```powershell
-   uv run python scripts/new_song.py <slug> --title "<歌名>" --artist "<歌手>" --audio "<本地音频路径>"
-   ```
-3. Append Step `S001` in `songs/<slug>/LOG.md` and log the milestone in `worklog/YYYY-MM-DD.md`.
-
-### Phase 1: GPU 6-Stem Separation & Feature Extraction
-1. Verify environment once per machine:
-   ```powershell
-   uv run music-analyze doctor
-   ```
-2. Separate into 6 Premiere-native 48kHz WAV stems (`vocals`, `drums`, `bass`, `guitar`, `piano`, `other`) + `mix_48k.wav`:
-   ```powershell
-   uv run music-analyze separate songs/<slug> --model htdemucs_6s
-   ```
-3. Extract BPM, beat offset, key, 16th-note drum hits, melody notes, and per-bar stem loudness:
-   ```powershell
-   uv run music-analyze analyze songs/<slug> --title "<歌名>" --artist "<歌手>"
-   ```
-   - Writes `songs/<slug>/analysis.auto.json` and initializes `songs/<slug>/project.json` (never overwrites an existing curated `project.json` unless `--overwrite-project` is explicitly passed after running `scripts/backup.py`).
-   - If the user provides a curated `.mid` for exact textbook 5-line staff accuracy, import it via:
-     ```powershell
-     uv run music-analyze import-midi songs/<slug> <path/to/file.mid> --track melody
-     ```
-
-### Phase 2: Deep Musical Breakdown (Audio Listening + Data Verification)
-Consult [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md):
-1. Listen to both the full mix and key separated stems (`vocals`, `drums`, `bass`, `piano`, `guitar`) alongside `analysis.auto.json` to verify BPM, beat offset, key/modulations, and section boundaries.
-2. Anchor the breakdown around a clear **perceptual thesis** (e.g. "为什么这首歌越听越急？" / "副歌张力如何层层推高？").
-3. Write the structured human-readable script in `songs/<slug>/analysis.md` covering:
-   - **旋律本身 (Melody)**: motif, contour, syncopation/anticipation, range expansion.
-   - **鼓点与节奏 (Drums & Rhythm)**: kick/snare/hi-hat groove, fills, rests, density shift.
-   - **乐器拆分与织体 (Stems & Instrumentation)**: track entries/exits, density contrast, isolated highlights.
-   - **顶部短评与分镜 (Top Commentary & Widget Plan)**.
-4. **STOP & DELIVER STAGE A**: Present the completed analysis and written script (`songs/<slug>/analysis.md`) to the user, log the milestone in `songs/<slug>/LOG.md` & `worklog/YYYY-MM-DD.md`, and wait for feedback. **Do NOT proceed to Phases 3–4 unless the user explicitly asks to generate animations (or audio clips/SRT).**
+> **Governance**: Always obey `AGENTS.md` and `docs/AI_WORKFLOW_RULES.md`:
+> - **Analysis-First Gate**: NEVER generate or render animations on Step 1. Deliver **Stage A (technical breakdown + Style-A script in `songs/<slug>/analysis.md`)** and stop for user review. Only run **Stage B** when the user explicitly requests animations or clip exports.
+> - **Git & Backup**: NEVER commit `songs/*` to Git; NEVER auto-push to GitHub; ONLY run `scripts/backup.py` (code-only) when explicitly requested by the user.
+> - **Step Logging**: Record every milestone & verified musical parameter in `songs/<slug>/LOG.md` and `worklog/YYYY-MM-DD.md`.
 
 ---
 
-### Stage B (On-Demand Only): Phase 3 — Curate Timeline, Solo Excerpts & Subtitles
-*(Run ONLY after the user explicitly asks to generate animations / clips.)*
-1. Populate `songs/<slug>/project.json` (`sections`, `commentary`, `lyrics`, `chords`, `rhythmPatterns`, `audio.audioCues`, `audio.excerpts`) following `docs/DATA_SCHEMA.md` and [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md).
-2. Export isolated / slow-motion 48kHz WAV clips (for Premiere Pro `A2` track):
-   ```powershell
-   uv run music-analyze extract-clips songs/<slug>
-   ```
-3. Export UTF-8 `.srt` subtitles (for Jianying 剪映 / Premiere Pro):
-   ```powershell
-   uv run music-analyze export-srt songs/<slug>
-   ```
-   *(If the user edits lyrics timing in Jianying, re-import with `uv run music-analyze import-srt songs/<slug> <edited.srt>`.)*
+## Core Analytical Persona & Quality Bar (Prompt Rules)
 
-### Phase 4: Preview & Render Premiere-Ready Overlays
-1. Interactive audio-synced review in Remotion Studio:
+You act as a **Computational Musicologist + Band Arrangement Producer**. Every claim MUST be grounded in **measurable stem/DSP evidence + direct ears-on listening**, NEVER vague subjective filler.
+
+1. **Zero-Fluff Evidence Rule**:
+   - **FORBIDDEN** empty adjectives without mechanism: *"这里很燃 / 情绪爆发 / 旋律很好听 / 编曲很有层次"*.
+   - **REQUIRED** causal mechanism + measurement: *"主歌贝斯撤空 26s (-73 dBFS) → 导歌从高把位 E3 切入 → 副歌人声中位音高跃升 +12 半音 (F#3→F#4) + 大镲拉高频谱质心"*.
+2. **Multi-Axis Technical Audit**: Analyze every song through the **5 Research-Backed Axes** documented in [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md) and [references/THEORY_AND_MIR_TOOLKIT.md](./references/THEORY_AND_MIR_TOOLKIT.md):
+   - **Axis 1 — 旋律与期待 (Narmour I-R / Huron ITPRA / Temperley Melodic-Harmonic Divorce)**: register shift, interval leaps/reversals, anticipation/delayed closure, melody-vs-chord independence.
+   - **Axis 2 — 律动、切分与微时间 (Longuet-Higgins & Lee / Witek Syncopation / Temperley Anticipation / Senn Groove)**: off-beat syncopation density, anticipatory chord/vocal attacks, stop-time breaks, metric-layer contrast.
+   - **Axis 3 — 曲式即和声与调性张力 (Nobile Functional Circuits / Chew Tonal Tension / J-Pop & Rock Syntax)**: open vs closed harmonic circuits, modal mixture (`IVm`/`bVI`/`bVII`), secondary dominants, deceptive resolutions, pedal tones, strophic A/B variation.
+   - **Axis 4 — 三维声箱与配器分组 (Allan Moore Soundbox / McAdams Orchestration & Timbre)**: Width (mono vs stereo wall), Depth (dry/close vs wet/reverb), Height (sub-bass floor vs cymbal/air ceiling), Blend vs Segregation (unison lock vs counter-melody fills), additive/subtractive stem density.
+   - **Axis 5 — 多参数张力共振 (Farbood Parametric Tension Model)**: explain every climax or drop as the convergence (or deliberate decoupling) of pitch height, harmonic tension, loudness dynamics (dB), onset density, syncopation, and spectral brightness.
+3. **Default Script Format = Style A (`BV1dsqEBBE8Z` 极简技术短评时间轴)**:
+   - Default primary output in `analysis.md` is a **beat-timed Style-A commentary timeline** (8–20 Chinese characters per cue, sharp technical takeaway + exact timestamp + in-frame chord / `x/o/-` rhythm pattern / stem-state cue).
+   - Only write a long-form narration script (Style B) if the user explicitly asks for it.
+
+---
+
+## Stage A: Technical Breakdown & Style-A Script (Default First Pass)
+
+### Phase 0: Workspace Setup & Immutable Raw Fingerprint
+1. Check `handoffs/LATEST_HANDOFF.md` and latest `worklog/YYYY-MM-DD.md` if starting a new session.
+2. Scaffold song directory (raw audio in `songs/<slug>/raw/` is strictly immutable):
    ```powershell
+   .venv\Scripts\python.exe scripts/new_song.py <slug> --title "<歌名>" --artist "<歌手>" --audio "<本地音频路径>"
+   ```
+
+### Phase 1: GPU 6-Stem Separation & Rigorous DSP Telemetry
+1. Separate into 6 Premiere-native 48kHz 24-bit WAV stems (`vocals`, `drums`, `bass`, `guitar`, `piano`, `other`) + `mix_48k.wav`:
+   ```powershell
+   .venv\Scripts\python.exe -m music_analyzer.cli separate songs/<slug> --model htdemucs_6s
+   ```
+2. Extract baseline features (`analysis.auto.json` + initial `project.json`):
+   ```powershell
+   .venv\Scripts\python.exe -m music_analyzer.cli analyze songs/<slug> --title "<歌名>" --artist "<歌手>"
+   ```
+3. **Mandatory Deep Verification Pass** (see metrics checklist in [references/THEORY_AND_MIR_TOOLKIT.md](./references/THEORY_AND_MIR_TOOLKIT.md)):
+   - **Long-Range BPM Verification**: NEVER trust raw `librosa.beat_track` blindly (syncopation/rests often bias it by ±1–3 BPM). Verify BPM across multiple 8/16/32-bar structural spans AND autocorrelation.
+   - **Stem Presence & Soundbox Metrics**: Measure per-stem overall & 2s/per-bar dBFS, spectral centroid (Height/brightness), stereo width (L-R correlation / side-to-mid ratio), and drum off-beat syncopation ratio.
+   - **Pitch & Harmony Verification**: Measure vocal pitch quartiles (`p5 / median / p97 / max`) per section, bass fundamentals per bar (`pyin`), and harmonic stem CQT chroma per bar.
+
+### Phase 2: Direct Ears-On Verification (Mix + Isolated Stems)
+1. Listen to the full original mix (`read_file` with `AudioOptions`).
+2. **Listen to isolated stems directly**: Because 48kHz 24-bit WAV stems are ~60–70 MB each, transcode compact 96kbps preview MP3 snippets (~1–2 MB) into the session scratch directory via `imageio-ffmpeg` and inspect `drums`, `bass`, `guitar`/`piano`, and `vocals` with `read_file` to catch hidden ghost notes, bass slides, guitar fills, vocal breaths, and backing-harmony entry cues.
+
+### Phase 3: Write Technical Report & Style-A Script (`songs/<slug>/analysis.md`)
+Structure `songs/<slug>/analysis.md` cleanly in this exact order:
+1. **核心听感命题 + 实测技术档案** (Key, long-range verified BPM, meter, true active band lineup, dynamic range in dB, vocal register jump).
+2. **风格 A：实时导演短评与画面提示时间轴（主交付文稿）** — Timestamped `mm:ss` table/list with:
+   - 8–20 字硬核技术短评（上黑边主标题）
+   - 画面内轻量提示（和弦串 / `x/o/-/+` 节奏串 / 声部状态标签 / 可选深度组件触发建议）
+3. **全曲段落结构与多参数张力总表** (Timestamps, bar spans, active stem count, Soundbox Width/Height/Depth state, Farbood tension drivers).
+4. **五维技术深度拆解** (Melody/Expectation · Groove/Syncopation · Form-as-Harmony · Soundbox/6-Stem Orchestration · Parametric Tension Convergence — every point backed by exact timestamps & numbers).
+5. **黄金「部分音乐单独提出（Solo / 慢放）」切片清单** (4–6 highest-payoff isolated stem excerpts with exact timestamps, stem solo/mute gains, playback speed, and listening focus).
+
+**STOP & DELIVER STAGE A**: Log to `songs/<slug>/LOG.md` and `worklog/YYYY-MM-DD.md`, verify `git status` shows zero `songs/*` files, and present the analysis + Style-A script to the user. **Do NOT proceed to Stage B unless the user explicitly asks to generate animations, audio clips, or SRT files.**
+
+---
+
+## Stage B (On-Demand Only): Clips, SRT & Remotion Overlays
+
+*(Run ONLY after user explicitly requests audio clips, subtitles, or animations.)*
+
+1. Curate `songs/<slug>/project.json` following `docs/DATA_SCHEMA.md` and [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md) (optionally import exact MIDI via `import-midi` for textbook staff accuracy).
+2. Export Premiere 48kHz WAV Solo/slow-mo clips and Jianying `.srt` subtitles:
+   ```powershell
+   .venv\Scripts\python.exe -m music_analyzer.cli extract-clips songs/<slug>
+   .venv\Scripts\python.exe -m music_analyzer.cli export-srt songs/<slug>
+   ```
+3. Preview & render versioned overlays (`songs/<slug>/exports/v<N>/`):
+   ```powershell
+   # Interactive studio preview
    npm --prefix renderer run studio -- --public-dir=../songs/<slug>/stems
-   ```
-2. Render versioned exports under `songs/<slug>/exports/v<N>/` (never overwrite approved exports):
-   - **Preview MP4 (with dynamic Solo/Mute audio)**:
-     ```powershell
-     npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset preview --out songs/<slug>/exports/v1/preview.mp4
-     ```
-   - **Premiere Pro True-Alpha Overlay (`.mov`, ProRes 4444, recommended)**:
-     ```powershell
-     npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset prores-alpha --out songs/<slug>/exports/v1/overlay_alpha.mov
-     ```
-   - **Green Screen Overlay (`.mp4`, `#00FF00` for Premiere Ultra Key / Jianying)**:
-     ```powershell
-     npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset greenscreen --out songs/<slug>/exports/v1/overlay_greenscreen.mp4
-     ```
 
-### Phase 5: Verification & Logging
-1. Verify outputs visually (frame inspection on representative sections) and verify audio sync + file existence.
-2. Record exact parameters, render paths, and any newly discovered musical/visual lessons in `songs/<slug>/LOG.md` and `worklog/YYYY-MM-DD.md`.
-3. Never commit `songs/*` to Git, never auto-push to GitHub, and only run `scripts/backup.py` (code-only) when explicitly requested by the user.
+   # Premiere Pro true-alpha ProRes 4444 .mov (recommended for V2)
+   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset prores-alpha --out songs/<slug>/exports/v1/overlay_alpha.mov
+
+   # Green screen #00FF00 .mp4 (Premiere Ultra Key / Jianying)
+   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset greenscreen --out songs/<slug>/exports/v1/overlay_greenscreen.mp4
+
+   # Dark preview .mp4 with dynamic Solo/Mute stem mix
+   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset preview --out songs/<slug>/exports/v1/preview.mp4
+   ```
+4. Visually inspect representative rendered frames (`remotion still` + `read_file`) and log exact render parameters to `songs/<slug>/LOG.md` & `worklog/YYYY-MM-DD.md`.
