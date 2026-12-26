@@ -1,14 +1,37 @@
-# 技术指标实测与论文映射工具箱（Theory-to-MIR Toolkit）
+# 技术指标实测、多轨扒谱与论文映射工具箱（Theory-to-MIR & AMT Toolkit）
 
-本手册将现代 MIR / 音乐学论文中的抽象指标，映射为本工程 Python CLI（`analyzer/music_analyzer/metrics.py`）可直接一键计算的实测输出 `songs/<slug>/metrics.json`，确保每一次分析都**有数据、有分轨证物、可复现**。
+本手册将现代 MIR / 音乐学论文方法与本地 GPU **多轨神经网络扒谱（`transcribe.py`）**、**量化声学测度（`metrics.py`）**直接映射为一键可复现 CLI，确保每一次拆解与可视化都**有真实乐谱、有声学证物、有听觉对照**。
 
 ```powershell
-# 一键输出全曲 Soundbox / 切分度 / 人声音域 / 和声张力 / Farbood 张力曲线 + 轻量化分轨试听 MP3
+# 1. 多轨神经网络扒谱（默认 hybrid = Basic Pitch ONNX + ADTOF 鼓谱）+ 左右声道试听对照
+.venv\Scripts\python.exe -m music_analyzer.cli transcribe songs/<slug> --bpm <BPM> --export-auditions
+
+# （可选）导入人工精修或外部现成单轨 MIDI 覆盖 AI 初稿（绝不被后续重跑覆盖）
+.venv\Scripts\python.exe -m music_analyzer.cli import-track-midi songs/<slug> guitar path/to/guitar.mid
+
+# 2. 一键输出全曲 Soundbox / 切分度 / 人声音域 / 和声张力 / Farbood 张力曲线 + 轻量化分轨试听 MP3
 .venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --export-previews
 
-# 确定精确段落边界后，可传入段落 JSON 生成按乐段分组的精准对比表
-.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --bpm 142.2 --sections-json songs/<slug>/sections_windows.json
+# 确定精确段落边界后，传入段落 JSON 生成按乐段分组的精准对比表
+.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --bpm <BPM> --sections-json songs/<slug>/sections_windows.json
 ```
+
+---
+
+## 零、多轨神经网络扒谱层（`analyzer/music_analyzer/transcribe.py`）
+
+> **铁律**：严禁绕过扒谱层直接用原始 CQT 频谱找峰画吉他（会把失真 2/3/4 倍频泛音画成满屏假线），也严禁用 4 频段带通滤波画鼓点（军鼓/底鼓中低频会串成假嗵鼓）。
+
+| 声部轨 | 默认引擎 (`--engine hybrid`) | 乐器专项清洗策略 | 产出与覆盖机制 |
+| :--- | :--- | :--- | :--- |
+| **人声 (`vocals`)** | `Spotify Basic Pitch` (ONNX，零 TensorFlow) | `100–1150 Hz`；分轨 RMS 门限 `-42 dBFS`；单音旋律解码 + 消除抖动微裂 | `midi/auto/vocals.mid`（可被 `midi/overrides/vocals.mid` 覆盖） |
+| **电吉他 (`guitar`)** | `Spotify Basic Pitch` (ONNX) | `75–1350 Hz`；RMS 门限 `-46 dBFS`；失真八度/十二度泛音抑制 + 相邻半音去重 + ≤3 声部纯乐谱上限 | `midi/auto/guitar.mid`（可被 `midi/overrides/guitar.mid` 覆盖） |
+| **电贝斯 (`bass`)** | `Spotify Basic Pitch` (ONNX) | `32–300 Hz`；RMS 门限 `-44 dBFS`（彻底消灭静音抽空段假音）；严格单音 + 强低八度基音优先 | `midi/auto/bass.mid`（可被 `midi/overrides/bass.mid` 覆盖） |
+| **钢琴 (`piano`)** | `Spotify Basic Pitch` (ONNX) | `27.5–4200 Hz`；RMS 门限 `-46 dBFS`；≤4 声部复音清洗 | `midi/auto/piano.mid`（仅在活跃轨 `>-55 dBFS` 时生成） |
+| **架子鼓 (`drums`)** | **`ADTOF-pytorch`**（GPU FrameRNN 神经网络鼓谱） | RMS 门限 `-44 dBFS`；标准 GM 鼓映射（`36` 底 / `38` 军 / `47` 嗵 / `42` 踩镲 / `49` Crash 大镲 / `51` 叮叮镲），彻底消除假嗵鼓 | `midi/auto/drums.mid`（可被 `midi/overrides/drums.mid` 覆盖） |
+
+- **可选备选引擎**：支持 `--engine yourmt3`（OpenMIRLab `mt3-infer` YourMT3+ Perceiver-TF MoE，需 `transformers==4.44.2`）。实测在 Demucs 分离后的干净单轨上，`hybrid`（Basic Pitch ONNX + ADTOF）比 `yourmt3` 更准、更快（15×）且无邦戈/康加杂音。
+- **左右声道听觉自检**：`--export-auditions` 自动生成 `songs/<slug>/midi/auditions/audition_<stem>.mp3`（左耳原分轨 / 右耳 MIDI 合成音），可直接戴耳机或用 `read_file` 核验扒谱准确度；同时自动合并总谱 `songs/<slug>/midi/full_band.mid` 与统一索引 `songs/<slug>/midi/score.json`。
 
 ---
 

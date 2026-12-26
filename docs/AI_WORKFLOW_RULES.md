@@ -6,11 +6,12 @@
 
 ---
 
-## 零、执行节奏铁律：先分析与文字稿，按需再做动画（Two-Stage Execution Gate）
+## 零、执行节奏铁律：三步走硬门控（Three-Stage Execution Gate）
 
-对每一首新歌曲，AI **严禁一上来就直接生成或渲染动画**：
-1. **第一步（默认必做）**：完成音频拆轨/特征提取、听审与乐理深度拆解，输出**结构化分析报告与讲解文字稿**（`songs/<slug>/analysis.md`）并交付给用户审阅。
-2. **第二步（仅按用户明确需求触发）**：只有在用户明确提出**需要生成动画**（以及确认采用哪些段落/组件/Solo 片段）后，才进入时间轴配置、Remotion 预览与透明/绿幕视频渲染。
+对每一首新歌曲，AI **严禁跳过前面步骤直接渲染动画**，必须严格按三阶段递进：
+1. **阶段 1（默认必做，做完即停）**：完成 GPU 6 轨分离（`separate`）、**多轨神经网络扒谱（`transcribe` + 左右声道试听自检，支持外部 `.mid` 覆盖）**、MIR 量化声箱/律动测度（`metrics`）与分轨听审，交付面向普通乐迷的**风格 A 拆解文稿与技术档案**（`songs/<slug>/analysis.md`），停下等待用户确认。
+2. **阶段 2（用户确认文稿后按需触发）**：编写 `songs/<slug>/style_a_cues.json`（含通俗文案、和弦/节奏与精准卡点中文歌词），运行 `export-html` 生成**由真实 MIDI 驱动的 16:9 无边框同步测试页**（`songs/<slug>/preview.html`，支持纯黑/绿幕切换与本地音频同步播放），让用户边听原曲边实测节奏与版式。
+3. **阶段 3（用户明确要求终稿导出时触发）**：配置 `songs/<slug>/project.json`，导出 Premiere 48kHz Solo/慢放切片、剪映 `.srt` 字幕，并执行 Remotion 透明通道（`prores-alpha`）/ 绿幕视频渲染。
 
 ---
 
@@ -82,8 +83,8 @@
   - 代码工程：`analyzer/`、`renderer/`（源码、配置与锁文件）、`scripts/`、`pyproject.toml`、`uv.lock`
   - 工程治理与说明文档：`README.md`、`AGENTS.md`、`docs/`、`worklog/`、`handoffs/`、`.gitignore`
 - **严禁纳入 Git 的内容**（已通过 `.gitignore` 的 `songs/*` 全局屏蔽，每次提交前仍须用 `git status` 复核）：
-  - **所有原曲音频与全部单曲分析成果**（整个 `songs/` 目录下的 `raw/`、`stems/`、`clips/`、`exports/`、`subtitles/`、`analysis.md`、`project.json`、`analysis.auto.json`、`manifest.json`、`LOG.md` 均仅保留在本地，不进入 Git）。
-  - 虚拟环境、依赖缓存、模型权重、渲染内核与本地备份包（`.venv/`、`node_modules/`、`.remotion/`、`backups/*.zip`）。
+  - **所有原曲音频与全部单曲分析成果**（整个 `songs/` 目录下的 `raw/`、`stems/`、`midi/`、`clips/`、`exports/`、`subtitles/`、`cache/`、`analysis.md`、`style_a_cues.json`、`preview.html`、`metrics.json`、`project.json`、`analysis.auto.json`、`manifest.json`、`LOG.md` 均仅保留在本地，不进入 Git）。
+  - 虚拟环境、依赖缓存、模型权重、渲染内核与本地备份包（`.venv/`、`node_modules/`、`.remotion/`、`.mt3_checkpoints/`、`backups/*.zip`）。
 
 ### 3.2 严禁 AI 自动上传 GitHub
 - **上传 GitHub（`git push`、创建远程仓库/PR/Release 等所有远程同步动作）一律由用户手动执行，AI 严禁自动执行上传或推送命令。**
@@ -101,5 +102,6 @@
 ### 3.4 本地原始素材与分析数据防误删保护
 即使不自动打 ZIP 备份，以下本地防误删规则仍然始终生效：
 1. **原始音频只读**：`songs/<slug>/raw/` 内的用户本地原音频**永不原地覆盖、永不删除**。
-2. **自动与精修分离**：重跑音频特征提取时只写 `analysis.auto.json`，**绝不静默覆盖人工精修过的 `project.json`**（除非用户明确要求覆写）。
-3. **版本化导出**：视频与音频切片导出统一按 `exports/v1/`、`exports/v2/` 递增目录存放，不静默覆盖此前已确认的导出文件。
+2. **手动精修乐谱只读**：`songs/<slug>/midi/overrides/` 内用户放入的精修/外部 `.mid` 轨**永不被 `transcribe` 自动覆盖**，并始终优先于 `midi/auto/`。
+3. **自动与精修分离**：重跑音频特征提取时只写 `analysis.auto.json`，**绝不静默覆盖人工精修过的 `project.json`**（除非用户明确要求覆写）。
+4. **版本化导出**：视频与音频切片导出统一按 `exports/v1/`、`exports/v2/` 递增目录存放，不静默覆盖此前已确认的导出文件。
