@@ -117,6 +117,10 @@ if (!spec) {
 const slug = projectJson?.meta?.slug ?? "demo";
 const defaultOut = path.resolve(rendererDir, "out", `${slug}_${args.preset}${spec.ext}`);
 const outPath = args.out ? path.resolve(callerCwd, args.out) : defaultOut;
+if (fs.existsSync(outPath)) {
+  console.error(`[render-presets] Output already exists: ${outPath}. Choose a new version directory with --out.`);
+  process.exit(1);
+}
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
 const propsPayload = {

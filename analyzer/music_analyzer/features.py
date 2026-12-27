@@ -11,6 +11,7 @@ import numpy as np
 from scipy.signal import butter, filtfilt
 
 from .audio_io import load_audio
+from .metrics import refine_bpm_long_range, validate_grid
 from .schema import (
     AudioAssets,
     BarStemEnergy,
@@ -57,39 +58,10 @@ def estimate_key(mono: np.ndarray, sr: int) -> str:
 
 
 def estimate_tempo_and_offset(mono: np.ndarray, sr: int, bpm_override: float | None = None) -> tuple[float, float]:
-    """Combine beat_track with long-range 4/8-bar autocorrelation to avoid +-1-3 BPM drift."""
-    onset_env = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=256)
-    tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=256)
-    tempo_bt = float(np.atleast_1d(tempo)[0])
-    if tempo_bt <= 0:
-        tempo_bt = 120.0
-
-    if bpm_override is not None:
-        tempo_val = float(bpm_override)
-    else:
-        n = len(onset_env)
-        s0, s1 = int(n * 0.03), int(n * 0.85)
-        seg = onset_env[s0:s1] if (s1 - s0) > 200 else onset_env
-        fps = sr / 256.0
-        max_lag = min(len(seg) - 1, int(round(12.0 * fps)))
-        ac = librosa.autocorrelate(seg, max_size=max_lag)
-        if ac[0] > 0:
-            ac = ac / ac[0]
-        lo, hi = max(55.0, tempo_bt - 5.0), min(210.0, tempo_bt + 5.0)
-        best_bpm, best_score = tempo_bt, -1e9
-        for cand in np.linspace(lo, hi, int(round((hi - lo) * 10)) + 1):
-            lag4 = int(round(4.0 * 60.0 / cand * fps))
-            lag8 = int(round(8.0 * 60.0 / cand * fps))
-            sc = (float(ac[lag4]) if 0 < lag4 < len(ac) else 0.0) + (1.2 * float(ac[lag8]) if 0 < lag8 < len(ac) else 0.0)
-            if sc > best_score:
-                best_score, best_bpm = sc, float(cand)
-        tempo_val = best_bpm
-
-    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=256)
-    offset = float(beat_times[0]) if len(beat_times) > 0 else 0.0
-    beat_dur = 60.0 / tempo_val
-    offset = float(offset % beat_dur)
-    return round(tempo_val, 2), round(offset, 4)
+    _, refined, offset = refine_bpm_long_range(mono, sr, bpm_override)
+    bpm = bpm_override if bpm_override is not None else refined
+    assert bpm is not None
+    return bpm, offset
 
 
 def _bandpass(y: np.ndarray, sr: int, low_hz: float, high_hz: float) -> np.ndarray:
@@ -242,6 +214,30 @@ def extract_melody_notes(
     return events
 
 
+def score_drum_hits_to_events(
+    hits: list[list[float]], bpm: float, beat_offset: float
+) -> list[DrumHitEvent]:
+    """Convert unified-score drum hits using the same 16th-grid rules as analysis."""
+    step_dur = (60.0 / bpm) / 4.0
+    lane_names: dict[int, DrumLane] = {0: "hihat", 1: "tom", 2: "snare", 3: "kick"}
+    hits_by_key: dict[tuple[int, int, DrumLane], DrumHitEvent] = {}
+    for hit in hits:
+        hit_time, lane_index, intensity = float(hit[0]), int(hit[1]), float(hit[2])
+        lane = lane_names.get(lane_index, "hihat")
+        rel = hit_time - beat_offset
+        if rel < -step_dur * 0.5:
+            continue
+        step_total = max(0, int(round(rel / step_dur)))
+        bar, step16 = step_total // 16 + 1, step_total % 16
+        key = (bar, step16, lane)
+        if key not in hits_by_key or intensity > hits_by_key[key].intensity:
+            hits_by_key[key] = DrumHitEvent(
+                timeSec=round(hit_time, 4), bar=bar, step16=step16,
+                lane=lane, intensity=round(intensity, 3),
+            )
+    return sorted(hits_by_key.values(), key=lambda h: (h.timeSec, h.lane))
+
+
 def compute_stem_bar_activity(
     stem_paths: dict[StemName, Path],
     duration_sec: float,
@@ -336,6 +332,7 @@ def analyze_song_directory(
     artist: str = "",
     bpm_override: float | None = None,
     key_override: str | None = None,
+    beat_offset_override: float | None = None,
 ) -> SongProject:
     """Run full feature extraction over stems/ (or raw/ fallback) and return a SongProject."""
     stems_dir = song_dir / "stems"
@@ -350,8 +347,18 @@ def analyze_song_directory(
     mono = audio[0] if audio.ndim == 2 else audio
     duration_sec = round(len(mono) / sr, 3)
 
-    bpm, beat_offset = estimate_tempo_and_offset(mono, sr, bpm_override=bpm_override)
-    key_sig = key_override or estimate_key(mono, sr)
+    metrics_path = song_dir / "metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.is_file() else {}
+    bpm = bpm_override if bpm_override is not None else metrics.get("bpmUsed")
+    beat_offset = beat_offset_override
+    if beat_offset is None and bpm is not None and bpm == metrics.get("bpmUsed"):
+        beat_offset = metrics.get("beatOffsetSec")
+    validate_grid(bpm, beat_offset, duration_sec)
+    if bpm is None or beat_offset is None:
+        bpm, estimated_phase = estimate_tempo_and_offset(mono, sr, bpm_override=bpm)
+        if beat_offset is None:
+            beat_offset = estimated_phase
+    key_sig = key_override or metrics.get("keySignature") or estimate_key(mono, sr)
 
     stem_rel_map: dict[StemName, str] = {}
     stem_abs_map: dict[StemName, Path] = {}
@@ -366,34 +373,13 @@ def analyze_song_directory(
     score_path = song_dir / "midi" / "score.json"
 
     if score_path.is_file():
-        # Prefer unified neural MIDI score (auto + overrides) as single source of truth!
-        score_data = json.loads(score_path.read_text(encoding="utf-8"))
+        from .transcribe import load_current_score
+
+        score_data = load_current_score(song_dir)
         score_tracks = score_data.get("tracks", {})
         beat_dur = 60.0 / bpm
-        step_dur = beat_dur / 4.0
-        lane_names: dict[int, DrumLane] = {0: "hihat", 1: "tom", 2: "snare", 3: "kick"}
-
         if "drums" in score_tracks:
-            hits_by_key: dict[tuple[int, int, DrumLane], DrumHitEvent] = {}
-            for h in score_tracks["drums"].get("hits", []):
-                ht, l_idx, inten = float(h[0]), int(h[1]), float(h[2])
-                lane = lane_names.get(l_idx, "hihat")
-                rel = ht - beat_offset
-                if rel < -step_dur * 0.5:
-                    continue
-                step_total = max(0, int(round(rel / step_dur)))
-                bar = step_total // 16 + 1
-                step16 = step_total % 16
-                key = (bar, step16, lane)
-                if key not in hits_by_key or inten > hits_by_key[key].intensity:
-                    hits_by_key[key] = DrumHitEvent(
-                        timeSec=round(ht, 4),
-                        bar=bar,
-                        step16=step16,
-                        lane=lane,
-                        intensity=round(inten, 3),
-                    )
-            drum_hits = sorted(hits_by_key.values(), key=lambda x: (x.timeSec, x.lane))
+            drum_hits = score_drum_hits_to_events(score_tracks["drums"].get("hits", []), bpm, beat_offset)
 
         track_map = [("vocals", "melody"), ("guitar", "guitar"), ("bass", "bass"), ("piano", "piano_rh")]
         for stem_k, tr_label in track_map:

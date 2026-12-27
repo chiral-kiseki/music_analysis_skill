@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "title": "八秒示例 · 仅供核对字段",
+    "artist": "示例",
+    "bpm": 120,
+    "beatOffsetSec": 0,
+    "keySignature": "C major"
+  },
+  "sections": [
+    {
+      "index": 1, "name": "均匀的脚步", "tag": "听低音", "startSec": 0, "endSec": 4,
+      "accentColor": "#38bdf8", "proofLabel": "谁在带拍？",
+      "proofBody": "低音一拍一步，先记住这四步的间距。",
+      "instrumentalHint": "器乐段"
+    },
+    {
+      "index": 2, "name": "鼓组进入", "tag": "听落点", "startSec": 4, "endSec": 8,
+      "accentColor": "#f59e0b", "proofLabel": "还是刚才的速度",
+      "proofBody": "低音照走，底鼓只给第一、三拍加了重量。",
+      "instrumentalHint": "器乐段"
+    }
+  ],
+  "cues": [
+    {"startSec": 0, "endSec": 4, "text": "鼓还没来，脚已经动了", "focus": "贝斯", "detail": "低音每拍都到。只听它，你也能跟着踩出四步。"},
+    {"startSec": 4, "endSec": 8, "text": "四步里，底鼓只踩重两步", "focus": "底鼓和贝斯", "detail": "贝斯脚步没变。底鼓隔一步压一下，四步就有了轻重。"}
+  ],
+  "lyrics": [],
+  "rhythmPatterns": [
+    {"startSec": 0, "endSec": 4, "instrument": "贝斯", "badge": "四拍", "stepsPerBar": 16, "pattern": "x---x---|x---x---"},
+    {"startSec": 4, "endSec": 8, "instrument": "底鼓", "badge": "第一拍与第三拍", "stepsPerBar": 16, "pattern": "x-------|x-------"}
+  ],
+  "chordGroups": [
+    {"id": "example", "startSec": 0, "endSec": 8, "items": [
+      {"startSec": 0, "endSec": 8, "symbol": "C", "degree": "主和弦"}
+    ]}
+  ]
+}

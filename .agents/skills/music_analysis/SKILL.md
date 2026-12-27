@@ -1,138 +1,104 @@
 ---
 name: music_analysis
 description: >-
-  Three-stage music breakdown & synchronized visualization pipeline: (1) GPU 6-stem separation +
-  neural/override MIDI transcription (Basic Pitch ONNX + ADTOF-pytorch) + MIR musicology analysis
-  producing everyday-music-lover Style-A commentary scripts; (2) borderless 16:9 interactive HTML
-  audio-synced preview (pure black / green screen, left-half MIDI piano roll, LED beat sequencer,
-  loudness/soundbox deck, Chinese lyrics); (3) on-demand Premiere Pro / Jianying Remotion overlays
-  & Solo slow-mo clips. Use when analyzing a song, transcribing stems to MIDI, writing Style-A
-  breakdown scripts, building 16:9 HTML sync previews, or rendering Premiere overlays.
+  用本地音频做六轨分离、神经网络或人工 MIDI 扒谱与音乐分析，写出解释作品为什么好听的乐迷向风格 A 解说。
+  也用于制作音画同步的 16:9 HTML 预览，或按需导出 Premiere / 剪映素材及 Remotion 叠加动画。
+  Use for song breakdowns, stem transcription, listening notes and synced music visualizations.
 ---
 
-# `music_analysis` Workspace Skill (v0.3 Three-Stage Production Edition)
+# music_analysis · v0.5
 
-> **Governance**: Always obey `AGENTS.md` and `docs/AI_WORKFLOW_RULES.md`:
-> - **Three-Stage Gated Execution (三步走硬门控)**:
->   - **Stage 1 (Default First Pass — Always Stop After Delivery)**: Separate 6 stems + run neural MIDI transcription + compute MIR metrics + ears-on listening → deliver `songs/<slug>/analysis.md` (everyday-music-lover Style-A script + technical proof archive). **NEVER skip ahead to HTML or Remotion without user approval.**
->   - **Stage 2 (On User Request)**: Generate `songs/<slug>/style_a_cues.json` & borderless 16:9 synchronized `songs/<slug>/preview.html` driven by real MIDI (`midi/score.json`) for live audio testing (pure black / green screen).
->   - **Stage 3 (On User Request)**: Curate `songs/<slug>/project.json`, export Premiere 48kHz Solo/slow-mo clips & Jianying `.srt` subtitles, and render versioned Remotion overlays (`prores-alpha` / `greenscreen` / `preview`).
-> - **Git & Backup**: NEVER commit `songs/*` or `.mt3_checkpoints/` to Git; NEVER auto-push to GitHub; ONLY run `scripts/backup.py` (code-only) when explicitly requested by the user.
-> - **Step Logging**: Record every milestone, verified parameter, and MIDI override in `songs/<slug>/LOG.md` and `worklog/YYYY-MM-DD.md`.
+**讲清这首作品为什么好听。** 从最想重听的一刻出发，用原混音、分轨、乐谱和测量找出让它动人的音乐关系。让乐迷听出原先错过的细节，明白它在这里起了什么作用。
 
----
+## 执行边界
 
-## Core Analytical & Writing Standard (内硬外通)
+- 按[仓库工作流](../../../docs/AI_WORKFLOW_RULES.md)接手。查单曲 `LOG.md` 和工程，核对音源、人工校准与阶段。只补缺失或过期结果。
+- **新歌交付阶段 1 文稿即停。** 确认文稿并要求预览才做阶段 2，确认预览并要求终稿才做阶段 3。单项修订限指定范围。
+- 保护 `raw/`、`midi/overrides/` 和人工 `project.json`，导出使用新的 `exports/v<N>/`。歌曲与模型权重永不入 Git，GitHub 上传由用户手动执行。仅用户明确要求时备份代码。
+- 关键参数、改动、听审范围、实测结果与失败原因记入单曲和 `worklog/` 双层日志。每阶段交付前核对 `git status --short`。
+- 在仓库根目录执行命令，替换尖括号参数。按需查 [README](../../../README.md)。
 
-1. **Rigorous Under the Hood (后台实证绝不糊弄)**:
-   - Every claim MUST come from **real 6-stem separation + real neural/override MIDI transcription + measurable MIR metrics + direct ears-on stem listening**.
-   - **FORBIDDEN** empty filler: *"这里很燃 / 情绪爆发 / 旋律好听 / 很有层次"*.
-   - Analyze every song through the **5 Research-Backed Axes** in [references/ANALYSIS_FRAMEWORK.md](./references/ANALYSIS_FRAMEWORK.md) & [references/THEORY_AND_MIR_TOOLKIT.md](./references/THEORY_AND_MIR_TOOLKIT.md):
-     1. Melody & Expectation (Narmour I-R / Huron ITPRA / Temperley Register & Melodic-Harmonic Divorce)
-     2. Groove, Syncopation & Microtiming (Longuet-Higgins & Lee / Witek / Temperley Anticipation / Senn)
-     3. Form-as-Harmony & Tonal Tension (Nobile Functional Circuits / Chew Tonal Tension / Modal Mixture)
-     4. 3D Soundbox & 6-Stem Orchestration (Allan Moore Width/Height/Depth / McAdams Blend vs Segregation)
-     5. Parametric Tension Convergence (Farbood multi-parameter alignment vs decoupling)
-2. **Everyday Music-Lover Copy On Screen (前台画面通俗好懂)**:
-   - Target viewers are **ordinary music fans wanting to know WHY a song feels so good**.
-   - Keep academic formulas & raw numbers (`Farbood Z`, `r=0.98`, `Side/Mid dB`, `LHL`, `Spectral Centroid`) inside the technical archive of `analysis.md` and `metrics.json`.
-   - On screen (Style-A headlines, top-right explainers, HTML/video readouts), translate them into **vivid, plain Chinese** (e.g. *"贝斯整整消失了 26 秒！声音被收窄到正中间，像挤在早高峰车厢里"* / *"副歌炸开！主唱拔高整整一个八度，声音瞬间铺满双耳"*).
-3. **Unified True MIDI Score First (绝不用粗糙频谱糊弄音符)**:
-   - NEVER draw piano-roll notes or drum tracks from naive CQT peak-picking or raw frequency bandpass filters (which turn distorted guitar harmonics into messy ghost lines and leak snare/kick into fake tom hits).
-   - ALWAYS generate `songs/<slug>/midi/score.json` via `music-analyze transcribe`, audition the L/R stereo MP3s by ear, and support seamless manual/external `.mid` overrides in `songs/<slug>/midi/overrides/`.
+## 阶段 1 · 分轨、扒谱、听审和文稿
 
----
+### 1. 建档与核拍
 
-## Stage 1 (Default First Pass): Stems + Neural MIDI Transcription + Style-A Script
-
-### 1.1 Scaffold Song Workspace (Immutable Raw Audio)
 ```powershell
-.venv\Scripts\python.exe scripts/new_song.py <slug> --title "<歌名>" --artist "<歌手>" --audio "<本地音频路径>"
+$py = ".venv\Scripts\python.exe"
+$song = "songs/<slug>"
+& $py scripts/new_song.py <slug> --title "<歌名>" --artist "<歌手>" --audio "<本地音频>"
+& $py -m music_analyzer.cli separate $song --model htdemucs_6s
+& $py -m music_analyzer.cli metrics $song --export-previews
 ```
 
-### 1.2 GPU 6-Stem Separation (Premiere 48kHz WAV)
+核对混音和六轨 WAV 的时长与格式。先通听 `raw/`，标出结构边界、重复与变奏、高潮和留白。区分弱起、第一拍和第一小节强拍。
+比较估计速度的半速、原速和倍速，在相隔较远的相同强拍间数拍，复查开头、中段和结尾是否漂移。用秒记录首个确定的小节强拍。分段表 `sections_windows.json` 格式为 `[["段名",起秒,止秒],…]`。
+固定网格主要支持恒速 4/4。遇到变速、摇摆或其他拍号，保留实测秒点及局部节拍说明，不套用不适用的十六步统计或展示错误节拍器。
+
+### 2. 确认参数、统一乐谱
+
 ```powershell
-.venv\Scripts\python.exe -m music_analyzer.cli separate songs/<slug> --model htdemucs_6s
+& $py -m music_analyzer.cli metrics $song --bpm <确认速度> --beat-offset <强拍秒数> --sections-json "$song/sections_windows.json"
+& $py -m music_analyzer.cli transcribe $song --engine hybrid --bpm <确认速度> --export-auditions
+& $py -m music_analyzer.cli analyze $song --title "<歌名>" --artist "<歌手>"
 ```
 
-### 1.3 Multi-Track Neural MIDI Transcription & Override Layer
-```powershell
-# Default proven hybrid engine: Basic Pitch (ONNX) + instrument cleanup + ADTOF-pytorch neural drums
-.venv\Scripts\python.exe -m music_analyzer.cli transcribe songs/<slug> --bpm <BPM> --export-auditions
-```
-- Outputs:
-  - `songs/<slug>/midi/auto/{vocals,guitar,bass,drums,piano}.mid`
-  - `songs/<slug>/midi/full_band.mid` (drag directly into DAW / MuseScore to inspect)
-  - `songs/<slug>/midi/score.json` (single source of truth for HTML preview & Remotion)
-  - `songs/<slug>/midi/auditions/audition_*.mp3` (Left = real stem, Right = MIDI synth for ear QA)
-- **Manual / External MIDI Override**: Drop any curated `.mid` into `songs/<slug>/midi/overrides/<track>.mid` or run:
-  ```powershell
-  .venv\Scripts\python.exe -m music_analyzer.cli import-track-midi songs/<slug> guitar path/to/curated_guitar.mid
-  ```
-  Overrides are never clobbered by `transcribe` and always take priority in `score.json`, HTML, and Remotion.
+- 用 `metrics.json` 的 `bpmUsed`、`beatOffsetSec` 和段落窗口核对 `analysis.auto.json`。全曲调性先作候选；核准后可给 `metrics` 加 `--key`，注明局部变化。指标含义和误差查[技术手册](references/THEORY_AND_MIR_TOOLKIT.md)。
+- 默认 Basic Pitch ONNX 处理活跃的旋律乐器和人声，ADTOF 处理鼓。`midi/auto/` 是候选谱，`midi/overrides/<声部>.mid` 优先。核对 `midi/full_band.mid`、`midi/score.json` 的来源和事件，禁止用频谱峰或频段滤波猜音符充当正式谱。
+- 有外部精修单轨时用 `import-track-midi <歌曲目录> <声部> <文件>`。拒绝覆盖冲突文件。改谱后用 `transcribe --rebuild-only --bpm <确认速度> --export-auditions` 重建并重跑 `analyze`，复核受影响的结论和时间点。
 
-### 1.4 Quantitative MIR Metrics & Baseline Project Sync
-```powershell
-.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --export-previews
-.venv\Scripts\python.exe -m music_analyzer.cli analyze songs/<slug> --title "<歌名>" --artist "<歌手>" --bpm <BPM> --key "<Key>"
-```
-- Once section boundaries are confirmed, re-run `metrics` with `--sections-json songs/<slug>/sections_windows.json` for exact per-section tables.
+### 3. 实际听审与交叉验证
 
-### 1.5 Direct Ears-On Verification (Mix + Stems + MIDI Auditions)
-- Listen to the full mix (`raw/*`), isolated stem previews (`cache/previews/*_preview.mp3`), AND MIDI L/R auditions (`midi/auditions/audition_*.mp3`) via `read_file` (`AudioOptions`) to verify:
-  - Real musical micro-details (breaths, harmony entries, ghost notes, bass slides, guitar solos/voicings, exact lyric timestamps);
-  - Zero phantom notes in silent dropouts and accurate note/drum transcription.
+先听原混音，再听 `cache/previews/` 或对应 WAV，最后听 `midi/auditions/audition_*.mp3`（左为分轨，右为 MIDI 合成）。回到混音确认该变化能否被听见。没有预览的轨先查原分轨能量与实际内容。
 
-### 1.6 Deliver `songs/<slug>/analysis.md` & STOP
-Include in `analysis.md`:
-1. 核心听感命题 + 实测技术档案（调号、长程校准 BPM、真实编制、动态跨度、音区跃迁）
-2. **风格 A：面向普通乐迷的实时短评与画面提示时间轴**（8–20 字通俗金句 + 精准时间戳 + 和弦/节奏型/乐器开关 + 歌词时间点）
-3. 全曲段落结构与声箱/张力对比总表
-4. 五维技术实证拆解（面向深度读者/乐手的底层原理档案）
-5. 黄金「单独提出 / 慢放」Solo 切片清单（4–6 段）
+| 声部 | 必查细节 |
+|---|---|
+| 人声 | 呼吸与咬字、音区与真假声、滑音、叠唱、歌词起止；单音谱可能漏和声 |
+| 鼓 | 底鼓与军鼓落点、踩镲和大镲、鬼音、过门与切停；排查串音和假嗵鼓 |
+| 贝斯 | 根音与经过音、滑音、高把位、进出点和底鼓关系；检查静音段假音 |
+| 吉他 | 扫弦与分解、闷音、独奏和声部排列；分辨失真泛音与真实八度 |
+| 钢琴 | 和弦排列、延音、踏板与填句；复音清洗可能删音 |
+| 其他 | 弦乐、合成音、采样、效果和分离残留；不可按分轨名认定原始编制 |
 
-**STOP HERE**: Append logs to `songs/<slug>/LOG.md` & `worklog/YYYY-MM-DD.md`, verify `git status` shows zero `songs/*`, and present `analysis.md` + MIDI audition files to the user. Wait for confirmation before Stage 2.
+覆盖开头、段落交界、首次高潮、重复段变化、最复杂与最安静处、桥段及结尾中实际存在的片段。逐处比对抢拍、漏音、多音、八度错误和持续偏移。冲突先检查时间轴、分轨串音与清洗规则，仍不确定就降级为待核。
+**不能播放就明确写“未听审”及受影响时段。** 只给可验证数据和待核草稿，不能把文件存在、波形或命令成功当成亲耳核验。不得虚构歌词、演奏技法或录音意图。
 
----
+### 4. 每首歌五维必查
 
-## Stage 2 (On User Request): 16:9 Borderless Interactive HTML Sync Preview
+按[分析框架](references/ANALYSIS_FRAMEWORK.md)逐维取证。五维各写发现或局限，选最能解释听感的关系展开。依实际音乐选主导声部，不预设人声、副歌、固定节拍或高潮。
 
-1. Author `songs/<slug>/style_a_cues.json` containing:
-   - `meta` (`title`, `artist`, `bpm`, `keySignature`, `beatOffsetSec`)
-   - `sections` (accessible music-lover `name`, `tag`, `proofLabel`, `proofBody`, `accentColor`, `tensionZ`, `vocalLabel`, `vocalHeightPct`, `instrumentalHint`)
-   - `cues` (punchy 8–20 char everyday-music-lover top commentary lines)
-   - `lyrics` (exact beat-synced **Chinese main lyrics `zh`** + optional subtle original-language line `jp`/`en`)
-   - `rhythmPatterns` (16-step groove patterns `x / o / + / - / |` with plain-language instrument & feel labels)
-   - `chordGroups` (beat-highlighted chord strips with plain emotional role tags)
-2. Build standalone `songs/<slug>/preview.html` (auto-reads `midi/score.json` & refreshes any `midi/overrides/*.mid`):
-   ```powershell
-   .venv\Scripts\python.exe -m music_analyzer.cli export-html songs/<slug>
-   ```
-3. Follow all layout, palette, and borderless rules in [references/VISUAL_STYLE_GUIDE.md](./references/VISUAL_STYLE_GUIDE.md):
-   - 100% borderless modules across 1920×1080;
-   - Unified static `#38bdf8` UI palette — **ONLY** the bottom segmented progress bar and active highlighted chord change color per section;
-   - Sleek 16-step LED groove sequencer + 4-beat pulse pills (no ugly ASCII);
-   - Left-half MIDI timeline (`0–960px`, playhead at `x=290px`, `130px` left history gap, fading to `0%` at exact screen center `50%`, leaving right half `50–100%` 100% unobstructed);
-   - Background toggle: Pure Black (`#000000`), Full Green Screen (`#00FF00`), Letterbox + Green Screen, Widescreen Preview; local audio file sync + `Space` / `←→` / `H` / `F` shortcuts.
-4. Capture and visually inspect representative 1920×1080 screenshots (black + green screen across quiet/climax/bridge sections) before presenting to the user. Log step & wait for user approval before Stage 3.
+1. **旋律与期待**：比较音域、音区中位数、动机和轮廓，追踪大跳后的回落、停留或变奏。区分整段音区变化与相邻两音的跳进。
+2. **节奏与律动**：核对拍号、重音、切分、抢拍、切停与鼓贝配合。微时间看未量化起音相对局部拍点的偏差。鼓点加密不能证明 BPM 加快。
+3. **和声与曲式**：按换和弦位置对照低音、和声轨、旋律和前后解决。考虑转位、持续音、经过音、借用及局部转调。音级排名不足以确认和弦或功能。
+4. **配器与空间**：比较进出、织体、音色、频谱重心与左右宽度。景深和干湿需听审；分轨弱不能排除乐器，声像变宽不能证明双轨录音。
+5. **综合张力**：对照和声、音高、响度、起音密度、切分和亮度的变化顺序。解释哪些同时发生、哪些延后或抵消。自定义综合分只用于找片段，不能代表听众情绪。
 
----
+每个重要结论附原曲时间、声部、对照段和可追溯依据。分清 **实测数据、乐谱证据、听觉证据、理论解释、待核实**。模型结果注明自动或人工来源，解释保留合理的其他可能。只有听审过的细节才能写成听觉事实。
 
-## Stage 3 (On-Demand Final Delivery): Remotion Overlays, Solo Clips & Jianying SRT
+### 5. 把发现写成乐评
 
-*(Run ONLY after user explicitly requests final Premiere / Jianying render exports.)*
+按[六部分模板](templates/analysis.md)写 `analysis.md`。保留首行版本标记、二级标题顺序和表格，首列时间用原曲 `分:秒–分:秒`，可带小数。
 
-1. Curate `songs/<slug>/project.json` following `docs/DATA_SCHEMA.md` (MIDI notes & drum hits flow automatically from `midi/score.json`).
-2. Export Premiere 48kHz WAV Solo/slow-mo clips and Jianying `.srt` subtitles:
-   ```powershell
-   .venv\Scripts\python.exe -m music_analyzer.cli extract-clips songs/<slug>
-   .venv\Scripts\python.exe -m music_analyzer.cli export-srt songs/<slug>
-   ```
-3. Preview & render versioned overlays (`songs/<slug>/exports/v<N>/`):
-   ```powershell
-   npm --prefix renderer run studio -- --public-dir=../songs/<slug>/stems
-   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset prores-alpha --out songs/<slug>/exports/v1/overlay_alpha.mov
-   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset greenscreen --out songs/<slug>/exports/v1/overlay_greenscreen.mp4
-   npm --prefix renderer run render:preset -- --project songs/<slug>/project.json --preset preview --out songs/<slug>/exports/v1/preview.mp4
-   ```
-4. Visually inspect representative rendered frames (`remotion still` + `read_file`) and log exact render parameters to `songs/<slug>/LOG.md` & `worklog/YYYY-MM-DD.md`.
+1. 开篇写一段能独立读的短乐评。从具体时刻写到整首作品，讲清声音怎样配合、为什么让人想再听。用曲内对照检验判断，必要时设想换种处理会少什么。
+2. 对照全曲段落的配器、音区、声场与张力。
+3. 风格 A 时间轴按时间、短评、解释、声部、画面五列，时段有序不重叠。只写片段也按此格式。有可靠歌词时听词曲如何呼应或相悖，无词可听音色、动机或律动。
+4. 五维技术档案写证据、替代解释与主结论复核。
+5. 4–6 个 Solo、静音或慢放对听建议，写明区间、声部、速度与要辨别的差异。短片段不足时说明原因。
+6. 音源、调性与网格、动态跨度、人工修正、听审范围及待核项。
+
+- 大字 **8–20 字**，用有力度的动词、鲜明反差或可核实的数字抓住一个发现。右上角用一两句点破听感原因，别复述大字。可跨镜头铺垫、揭晓或留白。
+- 按分析框架第三节复核。数字说清比较对象。区分事实、解读与假设，没做过的实验不得写成实测。
+- 复听所有主结论对应片段，核对时间、证据强度与因果。运行 `& $py -m music_analyzer.cli check $song --stage 1`。交付文稿、对照试听与待核项，**停下等待审核**。
+
+## 阶段 2 · 确认文稿后按需预览
+
+1. 按[视觉规范](references/VISUAL_STYLE_GUIDE.md)和[示例](templates/style_a_cues.json)编写 `style_a_cues.json`。沿用确认的速度和起拍，逐条带入短评与解释，核对段落、中文歌词与可选原文、节奏型和逐拍和弦。无歌词或证据不足时留空，勿照搬示例。
+2. 运行 `& $py -m music_analyzer.cli export-html $song` 与 `& $py -m music_analyzer.cli check $song --stage 2`。确认 `preview.html` 内嵌当前乐谱。保持 16:9 无边框、固定主色，只有分段进度与当前和弦随段变色；LED 步进器和左半屏渐隐时间轴不得遮挡右侧底片。
+3. 加载同版本原音频，实播开头、中段、结尾和切段点，核对起音、歌词、和弦及节拍，测试跳转和背景切换。对安静段、高潮、桥段或等效位置，分别截取并目检 **1920×1080 黑底与绿幕**，查遮挡、溢出、残影和误抠。交付预览与实测记录，**等待确认**。
+
+## 阶段 3 · 明确要求后交付终稿
+
+按[数据协议](../../../docs/DATA_SCHEMA.md)核入 `project.json`。对照当前自动分析、人工谱与已确认的预览逐条检查时间、文字、乐谱、组件和音频切片，保留人工修改。运行 `& $py -m music_analyzer.cli check $song --stage 3` 后再渲染。
+按 [README 导出命令](../../../README.md) 使用 `extract-clips` 输出 48 kHz Solo / 慢放 WAV，`export-srt` 输出剪映字幕，`render:preset` 按需生成 `prores-alpha`、`greenscreen` 或 `preview`。选择未占用的版本目录。
+用 `remotion still` 查代表帧，再抽查导出文件的切段、首尾、同步、透明通道或绿幕及所需音频。记录版本、参数和实测结果。预览截图不能代替终稿抽帧。
+
+**交付底线**：检查失败先修复再复查。`Review` 是复听或核对人工编辑的提示，不能据此自动改谱。程序不能代替听审、乐理判断或视觉验收。无法完成的检查列为未验，说明对成品的影响，禁止宣称已通过。

@@ -16,6 +16,7 @@ Override-first score architecture under `songs/<slug>/midi/`:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -31,7 +32,7 @@ import soundfile as sf
 import torch
 
 from .audio_io import get_ffmpeg_exe, load_audio
-from .metrics import rms_dbfs
+from .metrics import rms_dbfs, validate_grid
 from .schema import StemName
 
 PITCHED_STEMS: tuple[StemName, ...] = ("vocals", "guitar", "piano", "bass")
@@ -438,6 +439,7 @@ def read_midi_notes(mid_path: Path, is_drum_hint: bool = False) -> list[NoteEven
 
 def build_unified_score(song_dir: Path, bpm: float = 120.0) -> dict[str, Any]:
     """Merge `midi/overrides/<stem>.mid` (priority) over `midi/auto/<stem>.mid` into score.json + full_band.mid."""
+    validate_grid(bpm)
     midi_dir = song_dir / "midi"
     auto_dir = midi_dir / "auto"
     ov_dir = midi_dir / "overrides"
@@ -515,14 +517,17 @@ def build_unified_score(song_dir: Path, bpm: float = 120.0) -> dict[str, Any]:
                 "notes": notes_payload,
             }
 
+    if not any(track.get("count", 0) > 0 for track in tracks_json.values()):
+        raise ValueError(f"No MIDI note events found in {auto_dir} or {ov_dir}; score was not written.")
+
     full_mid_path = midi_dir / "full_band.mid"
     full_pm.write(str(full_mid_path))
-
     score_data = {
         "schemaVersion": "1.0.0",
         "bpm": bpm,
         "fullBandMidi": "midi/full_band.mid",
         "tracks": tracks_json,
+        "overrideHashes": _override_hashes(song_dir),
     }
     score_path = midi_dir / "score.json"
     score_path.write_text(json.dumps(score_data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -620,25 +625,71 @@ def import_track_override(song_dir: Path, stem: str, midi_path: Path, bpm: float
         raise ValueError(f"Unsupported track '{stem}'. Choose from: {', '.join(ALL_SCORE_STEMS)}")
     if not midi_path.is_file():
         raise FileNotFoundError(f"MIDI file not found: {midi_path}")
+    if midi_path.stat().st_size == 0:
+        raise ValueError(f"MIDI file is empty: {midi_path}")
+    try:
+        incoming_notes = read_midi_notes(midi_path, is_drum_hint=(stem == "drums"))
+    except Exception as exc:
+        raise ValueError(f"Could not read MIDI file {midi_path}: {exc}") from exc
+    if not incoming_notes:
+        raise ValueError(f"MIDI file contains no usable notes for track '{stem}': {midi_path}")
+    resolved_bpm = bpm if bpm is not None else _detect_song_bpm(song_dir)
+    validate_grid(resolved_bpm)
     ov_dir = song_dir / "midi" / "overrides"
+    target = ov_dir / f"{stem}.mid"
     ov_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(midi_path, ov_dir / f"{stem}.mid")
-    resolved_bpm = bpm or _detect_song_bpm(song_dir)
+    try:
+        with midi_path.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+    except FileExistsError as exc:
+        if _file_sha256(target) != _file_sha256(midi_path):
+            raise FileExistsError(f"Refusing to replace existing curated override: {target}") from exc
     return build_unified_score(song_dir, bpm=resolved_bpm)
 
 
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _override_hashes(song_dir: Path) -> dict[str, str]:
+    return {p.name: _file_sha256(p) for p in (song_dir / "midi/overrides").glob("*.mid") if p.is_file()}
+
+
+def load_current_score(song_dir: Path) -> dict[str, Any]:
+    """Reuse existing MIDI before inference and refresh changed overrides."""
+    score_path = song_dir / "midi" / "score.json"
+    if not score_path.is_file():
+        midi_dir = song_dir / "midi"
+        if any(p.is_file() for subdir in ("auto", "overrides") for p in (midi_dir / subdir).glob("*.mid")):
+            return build_unified_score(song_dir, bpm=_detect_song_bpm(song_dir))
+        return transcribe_song_stems(song_dir, engine="hybrid")
+    score_data = json.loads(score_path.read_text(encoding="utf-8"))
+    if score_needs_rebuild(song_dir, score_data):
+        return build_unified_score(song_dir, bpm=float(score_data.get("bpm", 120.0)))
+    return score_data
+
+
+def score_needs_rebuild(song_dir: Path, score_data: dict[str, Any]) -> bool:
+    """Return whether override files differ from the score's recorded snapshot."""
+    current = _override_hashes(song_dir)
+    if "overrideHashes" not in score_data:
+        return bool(current) or any(t.get("source") == "override" for t in score_data.get("tracks", {}).values())
+    return score_data["overrideHashes"] != current
+
+
 def _detect_song_bpm(song_dir: Path) -> float:
-    for candidate in ("style_a_cues.json", "metrics.json", "project.json"):
-        p = song_dir / candidate
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if "meta" in data and "bpm" in data["meta"]:
-                    return float(data["meta"]["bpm"])
-                if "bpmRefined" in data:
-                    return float(data["bpmRefined"])
-            except Exception:
-                pass
+    for name, key in (("midi/score.json", "bpm"), ("metrics.json", "bpmUsed"),
+                      ("style_a_cues.json", "bpm"), ("metrics.json", "bpmRefined"), ("project.json", "bpm")):
+        path = song_dir / name
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = data.get("meta", data).get(key)
+        if value is not None:
+            bpm = float(value)
+            validate_grid(bpm)
+            return bpm
     return 120.0
 
 
@@ -655,7 +706,8 @@ def transcribe_song_stems(
     if not stems_dir.is_dir():
         raise FileNotFoundError(f"Expected separated stems in {stems_dir}. Run `separate` first.")
 
-    resolved_bpm = bpm or _detect_song_bpm(song_dir)
+    resolved_bpm = bpm if bpm is not None else _detect_song_bpm(song_dir)
+    validate_grid(resolved_bpm)
     resolved_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if not rebuild_only:

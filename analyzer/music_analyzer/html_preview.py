@@ -24,31 +24,87 @@ import numpy as np
 from .audio_io import load_audio
 from .metrics import compute_stereo_metrics, rms_dbfs
 from .schema import StemName
-from .transcribe import build_unified_score, transcribe_song_stems
+from .transcribe import load_current_score
 
 TRACK_ORDER: tuple[StemName, ...] = ("vocals", "guitar", "bass", "drums", "piano", "other")
 
 
 def _load_or_build_score(song_dir: Path) -> dict[str, Any]:
-    """Load unified MIDI score.json; auto-refresh if user added/updated midi/overrides/*.mid, or auto-transcribe if missing."""
-    midi_dir = song_dir / "midi"
-    score_path = midi_dir / "score.json"
-    ov_dir = midi_dir / "overrides"
+    """Compatibility wrapper for the shared score loader."""
+    return load_current_score(song_dir)
 
-    if not score_path.is_file():
-        return transcribe_song_stems(song_dir, engine="hybrid")
 
-    score_mtime = score_path.stat().st_mtime
-    needs_rebuild = False
-    if ov_dir.is_dir():
-        for ov_mid in ov_dir.glob("*.mid"):
-            if ov_mid.stat().st_mtime > score_mtime:
-                needs_rebuild = True
-                break
-    score_data = json.loads(score_path.read_text(encoding="utf-8"))
-    if needs_rebuild:
-        return build_unified_score(song_dir, bpm=float(score_data.get("bpm", 120.0)))
-    return score_data
+def _validate_cues_data(cues_data: Any, duration_sec: float | None = None) -> None:
+    """Reject malformed cue documents without requiring optional presentation labels."""
+    if not isinstance(cues_data, dict):
+        raise ValueError("Cue document must be a JSON object.")
+    meta = cues_data.get("meta")
+    if not isinstance(meta, dict):
+        raise ValueError("Cue document requires a meta object.")
+    try:
+        bpm = float(meta["bpm"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Cue document requires a positive numeric meta.bpm.") from exc
+    if not np.isfinite(bpm) or bpm <= 0:
+        raise ValueError("Cue document requires a positive numeric meta.bpm.")
+    if "beatOffsetSec" in meta:
+        try:
+            beat_offset = float(meta["beatOffsetSec"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Cue document meta.beatOffsetSec must be numeric.") from exc
+        if not np.isfinite(beat_offset):
+            raise ValueError("Cue document meta.beatOffsetSec must be finite.")
+
+    sections = cues_data.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise ValueError("Cue document requires at least one section.")
+    if not isinstance(cues_data.get("cues"), list):
+        raise ValueError("Cue document requires a cues array.")
+    for field in ("lyrics", "chordGroups", "rhythmPatterns"):
+        if field in cues_data and not isinstance(cues_data[field], list):
+            raise ValueError(f"Cue document field '{field}' must be an array.")
+
+    if duration_sec is None:
+        return
+    if not np.isfinite(duration_sec) or duration_sec <= 0:
+        raise ValueError("Preview audio duration must be positive and finite.")
+
+    # Cue timestamps are commonly rounded to tenths; permit that small edge error.
+    tolerance = 0.1
+    if "beatOffsetSec" in meta and not -tolerance <= float(meta["beatOffsetSec"]) <= duration_sec + tolerance:
+        raise ValueError("Cue document meta.beatOffsetSec falls outside the audio duration.")
+
+    def validate_timed_entries(field: str, entries: list[Any]) -> None:
+        previous_start = -float("inf")
+        previous_end = -float("inf")
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                raise ValueError(f"Cue document {field}[{index}] must be an object.")
+            try:
+                start = float(entry["startSec"])
+                end = float(entry["endSec"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"Cue document {field}[{index}] requires startSec and endSec.") from exc
+            if not np.isfinite(start) or not np.isfinite(end) or end <= start:
+                raise ValueError(f"Cue document {field}[{index}] has invalid time ordering.")
+            if start < -tolerance or end > duration_sec + tolerance:
+                raise ValueError(f"Cue document {field}[{index}] falls outside the audio duration.")
+            if start < previous_start - tolerance or start < previous_end - tolerance:
+                raise ValueError(f"Cue document {field} entries must be ordered and non-overlapping.")
+            previous_start = start
+            previous_end = end
+
+    for field in ("sections", "cues", "lyrics", "chordGroups", "rhythmPatterns"):
+        validate_timed_entries(field, cues_data.get(field, []))
+
+    for group_index, group in enumerate(cues_data.get("chordGroups", [])):
+        items = group.get("items")
+        if not isinstance(items, list):
+            raise ValueError(f"Cue document chordGroups[{group_index}].items must be an array.")
+        validate_timed_entries(f"chordGroups[{group_index}].items", items)
+    for index, pattern in enumerate(cues_data.get("rhythmPatterns", [])):
+        if not isinstance(pattern.get("pattern"), str) or not pattern["pattern"]:
+            raise ValueError(f"Cue document rhythmPatterns[{index}] requires a non-empty pattern.")
 
 
 def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
@@ -118,10 +174,10 @@ def extract_preview_payload(song_dir: Path, hz: int = 10) -> dict[str, Any]:
 
     overview_bins = 240
     overview_db: list[float] = []
-    bin_sz = max(1, len(mix_db) / overview_bins)
+    bin_sz = len(mix_db) / overview_bins
     for b in range(overview_bins):
-        b0 = int(b * bin_sz)
-        b1 = max(b0 + 1, min(len(mix_db), int((b + 1) * bin_sz)))
+        b0 = min(len(mix_db) - 1, int(b * bin_sz))
+        b1 = max(b0 + 1, min(len(mix_db), int(np.ceil((b + 1) * bin_sz))))
         overview_db.append(round(float(np.max(mix_db[b0:b1])), 1))
 
     tracks_data: list[dict[str, Any]] = []
@@ -206,7 +262,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
 
   #stage {
-    position: relative; width: 1920px; height: 1080px;
+    position: relative; width: 1920px; height: 1080px; flex: 0 0 1920px;
     transform-origin: center center; overflow: hidden; background: #000000;
   }
 
@@ -257,10 +313,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     padding: 4px 0 4px 16px;
     text-align: right;
   }
-  .proof-label { font-size: 14px; font-weight: 800; color: var(--ui-accent); margin-bottom: 4px; }
-  .proof-body { font-size: 16px; color: rgba(255,255,255,0.90); line-height: 1.42; font-weight: 500; }
+  .proof-label { font-size: 17px; font-weight: 800; color: var(--ui-accent); margin-bottom: 5px; }
+  .proof-body { font-size: 21px; color: rgba(255,255,255,0.94); line-height: 1.42; font-weight: 500; text-wrap: pretty; }
 
-  .hero-wrap { position: absolute; left: 60px; right: 60px; bottom: 12px; text-align: center; }
+  .hero-wrap { position: absolute; left: 60px; right: 60px; bottom: 28px; text-align: center; }
   #heroText { font-size: 52px; font-weight: 900; letter-spacing: 1px; line-height: 1.18; color: #ffffff; }
 
   /* === 2. MIDDLE 2.35:1 CINEMA WINDOW (232..780px, height 548px) === */
@@ -418,7 +474,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     display: flex; gap: 38px; align-items: flex-end;
     padding: 2px 20px; white-space: nowrap; z-index: 4;
   }
-  .chord-item { text-align: center; transition: transform 0.1s ease; white-space: nowrap; }
+  .chord-item { text-align: center; min-width: 100px; transition: transform 0.1s ease; white-space: nowrap; }
+  .chord-strip:not(:empty)::before { content: "和声参考"; align-self:center; font-size:16px; color:#cbd5e1; text-shadow:0 1px 5px black, 1px 1px 2px black; }
   .chord-sym { font-size: 32px; font-weight: 900; color: rgba(255,255,255,0.84); line-height: 1.05; }
   .chord-deg { font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.70); margin-top: 2px; }
   .chord-item.now .chord-sym { font-size: 42px; color: var(--sec-accent); }
@@ -440,7 +497,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .mono-readout { font-family: var(--font-mono); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 
   .loudness-body { display: flex; gap: 16px; align-items: center; height: 86px; }
-  #loudnessCanvas { flex: 1; height: 80px; display: block; background: transparent; }
+  #loudnessCanvas { flex: 1; min-width: 0; height: 80px; display: block; background: transparent; }
   .vu-meter { width: 118px; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
   #liveDbVal { font-family: var(--font-mono); font-size: 27px; font-weight: 900; line-height: 1; color: var(--amber); font-variant-numeric: tabular-nums; }
   .vu-bar-bg { width: 100%; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.16); overflow: hidden; }
@@ -481,10 +538,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   /* Floating Control Bar (Press H to hide; outside video content) */
   #controls {
-    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
-    z-index: 999; background: rgba(12, 16, 28, 0.94); backdrop-filter: blur(10px);
-    border-radius: 12px; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-    max-width: 96vw; box-shadow: 0 10px 30px rgba(0,0,0,0.6); font-size: 13px;
+    position: fixed; inset: 0 0 auto;
+    z-index: 999; background: #101521;
+    padding: 9px 14px; display: flex; flex-wrap: wrap; justify-content:center; align-items:center; gap:8px;
+    font-size: 13px;
   }
   #controls.hidden { display: none; }
   .btn {
@@ -497,28 +554,35 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     background: #131a2c; color: #fff; border: none;
     border-radius: 7px; padding: 6px 8px; font-size: 13px; font-weight: 700;
   }
-  #scrub { width: 210px; accent-color: #38bdf8; cursor: pointer; }
-  .ctrl-hint { color: rgba(255,255,255,0.58); font-size: 12px; }
-  #audioStatus { color: #38bdf8; font-weight: 700; max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #scrub { flex:1 1 110px; min-width:90px; max-width:360px; accent-color:#38bdf8; cursor:pointer; }
+  #secJump { max-width:min(280px,100%); text-overflow:ellipsis }
+  #audioStatus { color:#7dd3fc; font-weight:600; max-width:148px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #compare { display:flex; gap:4px; align-items:center; color:#aabbd0 }
+  #compare .btn { color:#c9ecff; background:#213446; padding:6px 10px; }
+  #compare .btn:hover { background:#325572; }
+  #controls .btn { white-space:nowrap; }
+  @media(max-width: 1440px){#controls{gap:6px;padding:8px} #controls .btn{padding:6px 9px}}
+  @media(max-width: 1080px){#controls{gap:5px} #scrub{order:2;flex:1 1 90%;max-width:none} #controls .btn,select.ctrl-select{font-size:12px}}
 </style>
 </head>
 <body>
 
 <div id="controls">
-  <button class="btn primary" id="btnPlay">▶ 播放 (Space)</button>
-  <button class="btn" id="btnRestart">⏮ 0:00</button>
+  <button class="btn primary" id="btnPlay" title="空格键播放或暂停">▶ 播放 (Space)</button>
+  <button class="btn" id="btnRestart" title="返回开头">↺ 0:00</button>
   <label class="btn" style="cursor:pointer;">
-    🎵 加载本地音频
+    选择音频
     <input type="file" id="audioFile" accept="audio/*" style="display:none;" />
   </label>
   <span id="audioStatus">无音频（纯计时模式）</span>
-  <input type="range" id="scrub" min="0" max="1000" value="0" />
+  <input type="range" id="scrub" aria-label="播放位置" min="0" max="1000" step="0.01" value="0" />
+  <div id="compare"></div>
   <select class="ctrl-select" id="secJump" title="跳转到指定段落"></select>
   <select class="ctrl-select" id="bgMode" title="背景模式">
-    <option value="black">纯黑底 (#000000)</option>
-    <option value="green">全屏绿幕 (#00FF00)</option>
-    <option value="letterbox-green">黑边 + 中间绿幕</option>
-    <option value="preview">宽屏预览暗框</option>
+    <option value="black" title="#000000">纯黑底</option>
+    <option value="green" title="#00FF00">全屏绿幕</option>
+    <option value="letterbox-green">黑边绿幕</option>
+    <option value="preview">宽屏预览</option>
   </select>
   <select class="ctrl-select" id="speedSel" title="倍速">
     <option value="1">1.0×</option>
@@ -527,7 +591,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </select>
   <button class="btn" id="btnHide">隐藏控件 (H)</button>
   <button class="btn" id="btnFs">全屏 (F)</button>
-  <span class="ctrl-hint">Space 启停 · ←/→ ±5s · H 藏栏</span>
 </div>
 
 <audio id="audioEl" preload="auto"></audio>
@@ -590,8 +653,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="telemetry-deck">
         <div class="panel">
           <div class="panel-head halo">
-            <span>全曲音量起伏 · 哪里轻轻铺垫，哪里彻底炸开</span>
-            <span class="mono-readout" id="tensionReadout" style="color:var(--cyan);">情绪热度：蓄力中</span>
+            <span>全曲音量起伏</span>
+            <span class="mono-readout" id="tensionReadout" style="color:var(--cyan);"></span>
           </div>
           <div class="loudness-body">
             <canvas id="loudnessCanvas" width="960" height="80"></canvas>
@@ -606,7 +669,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="panel">
           <div class="panel-head halo">
-            <span>听感空间感 · 声音有多宽、多亮？</span>
+            <span>声音有多宽、多亮？</span>
             <span class="mono-readout" id="widthStateTag" style="color:var(--ui-accent);">铺满双耳</span>
           </div>
           <div class="soundbox-rows">
@@ -631,7 +694,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
               </div>
               <div>
                 <div class="sb-row-top halo">
-                  <span>主唱音高</span>
+                  <span>段落人声音区</span>
                   <span class="mono-readout" id="vocalVal">—</span>
                 </div>
                 <div class="mini-bar-bg"><div id="vocalFill"></div></div>
@@ -735,10 +798,13 @@ let lastHeroKey = "";
 let lastChordGroupKey = "";
 
 function fitStage() {
-  const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+  const top = controls.offsetHeight;
+  document.getElementById("viewport").style.top = top + "px";
+  const s = Math.min(window.innerWidth / 1920, Math.max(1, window.innerHeight - top) / 1080);
   stage.style.transform = `scale(${s})`;
 }
 window.addEventListener("resize", fitStage);
+new ResizeObserver(fitStage).observe(controls);
 fitStage();
 
 const stemDom = {};
@@ -1090,13 +1156,13 @@ function renderFrame(sec) {
   const beatDur = 60 / BPM;
   const relBeat = Math.max(0, (sec - BEAT_OFFSET) / beatDur);
   const barNum = Math.floor(relBeat / 4) + 1;
-  const beatInBar = Math.floor(relBeat) % 4;
+  const beatInBar = sec < BEAT_OFFSET ? -1 : Math.floor(relBeat) % 4;
 
   beatDotsDom.forEach((el, idx) => el.classList.toggle("now", idx === beatInBar));
 
-  let secIdx = DATA.sections.findIndex((s) => sec >= s.startSec && sec < s.endSec);
-  if (secIdx < 0) secIdx = DATA.sections.length - 1;
+  const secIdx = Math.max(0, DATA.sections.findLastIndex(s => s.startSec <= sec));
   const activeSec = DATA.sections[secIdx];
+  const cue = DATA.cues.find((c) => sec >= c.startSec && sec < c.endSec);
   const secAccent = safeAccentColor(activeSec?.accentColor || "#ff2a9d");
   // Only the bottom segmented progress bar and active chord symbol change color per section
   document.documentElement.style.setProperty("--sec-accent", secAccent);
@@ -1105,12 +1171,11 @@ function renderFrame(sec) {
     secNumEl.textContent = String(activeSec.index).padStart(2, "0");
     secTagEl.textContent = activeSec.tag || "段落";
     secNameEl.textContent = activeSec.name;
-    proofLabelEl.textContent = activeSec.proofLabel || "为什么这么好听？";
-    proofBodyEl.textContent = activeSec.proofBody || "";
+    proofLabelEl.textContent = cue?.focus ? "听 " + cue.focus : activeSec.proofLabel || "为什么这么好听？";
+    proofBodyEl.textContent = cue?.detail || activeSec.proofBody || "";
   }
 
-  const cue = DATA.cues.find((c) => sec >= c.startSec && sec < c.endSec);
-  const heroText = cue ? cue.text : (activeSec ? activeSec.name : "");
+  const heroText = cue ? cue.text : (activeSec?.caption || activeSec?.name || "");
   if (heroText !== lastHeroKey) {
     lastHeroKey = heroText;
     heroTextEl.textContent = heroText;
@@ -1118,9 +1183,9 @@ function renderFrame(sec) {
 
   const lyric = (DATA.lyrics || []).find((l) => sec >= l.startSec && sec < l.endSec);
   if (lyric) {
-    subTextEl.textContent = lyric.zh || lyric.text || "";
+    subTextEl.textContent = lyric.zh || lyric.en || lyric.text || "";
     subTextEl.style.opacity = "1";
-    subNoteEl.textContent = lyric.jp || "";
+    subNoteEl.textContent = lyric.jp || (lyric.zh ? lyric.en : "") || "";
   } else {
     subTextEl.textContent = activeSec?.instrumentalHint || "";
     subTextEl.style.opacity = activeSec?.instrumentalHint ? "0.6" : "0";
@@ -1133,7 +1198,7 @@ function renderFrame(sec) {
     rhythmTagEl.textContent = rp.badge || "节奏型";
     const playable = rp.pattern.replace(/\|/g, "").length;
     const stepDur = (beatDur * 4) / (rp.stepsPerBar || 16);
-    const activeStep = playable > 0 ? Math.floor(Math.max(0, sec - BEAT_OFFSET) / stepDur) % playable : -1;
+    const activeStep = playable > 0 && sec >= BEAT_OFFSET ? Math.floor((sec - BEAT_OFFSET) / stepDur) % playable : -1;
     let cursor = -1;
     let html = "";
     for (const ch of rp.pattern) {
@@ -1180,7 +1245,7 @@ function renderFrame(sec) {
     stemDom[s].tag.textContent = isOn ? "响" : "静音";
     stemDom[s].chip.classList.toggle("muted", !isOn);
   }
-  stemsCountEl.textContent = `在响 ${activeCount}/${displayOrder.length} 件`;
+  stemsCountEl.textContent = `在响 ${activeCount}/${displayOrder.length} 轨`;
 
   const curDb = sampleEnv(DATA.envelopes.mixDb, sec);
   const curSideMid = sampleEnv(DATA.envelopes.sideMidDb, sec);
@@ -1189,28 +1254,26 @@ function renderFrame(sec) {
   drawLoudnessCanvas(sec);
   liveDbVal.textContent = curDb > -68 ? curDb.toFixed(1) : "-∞";
   vuBarFill.style.width = `${Math.max(2, Math.min(100, ((curDb + 44) / 36) * 100)).toFixed(1)}%`;
-  if (curDb > -10.8) { deltaBadge.textContent = "火力全开"; }
-  else if (curDb < -22.0) { deltaBadge.textContent = "极轻放空"; }
-  else { deltaBadge.textContent = "克制铺垫"; }
+  deltaBadge.textContent = curDb <= -60 ? "静音" : curDb > -10.8 ? "响亮" : curDb < -22 ? "轻柔" : "适中";
 
   const tz = activeSec?.tensionZ ?? 0;
-  if (tz >= 0.45) { tensionReadout.textContent = "情绪热度：高潮爆发"; }
-  else if (tz <= -0.7) { tensionReadout.textContent = "情绪热度：彻底放空"; }
-  else if (tz < -0.1) { tensionReadout.textContent = "情绪热度：压抑克制"; }
-  else { tensionReadout.textContent = "情绪热度：加速推高"; }
+  tensionReadout.textContent = "段落强度 · " + (tz >= 0.45 ? "较强" : tz <= -0.7 ? "很轻" : tz < -0.1 ? "较轻" : "适中");
 
   const wNorm = Math.max(0.08, Math.min(0.96, (curSideMid + 24) / 16));
   widthCapsule.style.width = `${(wNorm * 100).toFixed(1)}%`;
-  if (curSideMid <= -16.5) {
-    widthStateTag.textContent = "收在正中间（紧绷）"; widthVal.textContent = "窄如单声道";
+  if (curDb <= -60) {
+    widthCapsule.style.width = "0"; widthStateTag.textContent = ""; widthVal.textContent = "—";
+  } else if (curSideMid <= -16.5) {
+    widthStateTag.textContent = "居中"; widthVal.textContent = "较窄";
   } else if (curSideMid >= -11.0) {
-    widthStateTag.textContent = "瞬间铺满双耳（辽阔）"; widthVal.textContent = "立体声全开";
+    widthStateTag.textContent = "两侧展开"; widthVal.textContent = "较宽";
   } else {
-    widthStateTag.textContent = "正在慢慢打开"; widthVal.textContent = "中等宽广";
+    widthStateTag.textContent = "适中"; widthVal.textContent = "中等";
   }
 
   brightFill.style.width = `${Math.max(4, Math.min(100, ((curCent - 600) / 2000) * 100)).toFixed(1)}%`;
-  brightVal.textContent = curCent < 1350 ? "暗暖柔和" : curCent > 2050 ? "清亮通透" : "温暖适中";
+  brightVal.textContent = curDb <= -60 ? "—" : curCent < 1350 ? "偏暗" : curCent > 2050 ? "明亮" : "适中";
+  if (curDb <= -60) brightFill.style.width = "0";
 
   vocalVal.textContent = activeSec?.vocalLabel || "纯乐器演奏";
   vocalFill.style.width = `${activeSec?.vocalHeightPct ?? 0}%`;
@@ -1218,18 +1281,37 @@ function renderFrame(sec) {
   const pct = (sec / DUR) * 100;
   playDot.style.left = `${pct.toFixed(2)}%`;
   segEls.forEach((el, idx) => { el.style.opacity = idx === secIdx ? "1" : "0.38"; });
-  scrub.value = String(Math.round((sec / DUR) * 1000));
+  scrub.value = String((sec / DUR) * 1000);
   secJump.value = String(activeSec?.startSec ?? 0);
 
   footerLeft.innerHTML = `<strong style="color:#fff;">${DATA.meta.title}</strong> · ${DATA.meta.artist}${activeSec ? `  |  ${activeSec.name}` : ""}`;
-  footerMid.textContent = `${DATA.meta.keySignature} · 速度 ${BPM} · 4/4拍 · 第 ${barNum} 小节`;
+  footerMid.textContent = `${DATA.meta.keySignature} · ${BPM} BPM · 4/4 拍 · ` + (sec < BEAT_OFFSET ? "弱起" : `第 ${barNum} 小节`);
   footerRight.textContent = `${fmtClock(sec)} / ${fmtClock(DUR)}`;
 }
 
 function seekTo(sec) {
   currentTime = Math.max(0, Math.min(DUR, sec));
-  if (hasAudio) audioEl.currentTime = currentTime;
+  if (hasAudio && audioEl.readyState >= 1) audioEl.currentTime = currentTime;
   renderFrame(currentTime);
+}
+
+function finished() {
+  isPlaying = false;
+  audioEl.pause();
+  currentTime = DUR;
+  btnPlay.textContent = "▶ 重播 (Space)";
+  renderFrame(DUR);
+}
+
+function startAudio() {
+  audioEl.currentTime = currentTime;
+  audioEl.playbackRate = playbackRate;
+  audioEl.play().catch(error => {
+    if (error.name === "AbortError" || !hasAudio) return;
+    isPlaying = false;
+    audioStatus.textContent = "播放失败，请重新选择音频";
+    btnPlay.textContent = "▶ 播放 (Space)";
+  });
 }
 
 function togglePlay() {
@@ -1238,13 +1320,10 @@ function togglePlay() {
     if (hasAudio) audioEl.pause();
     btnPlay.textContent = "▶ 播放 (Space)";
   } else {
+    if (currentTime >= DUR) seekTo(0);
     isPlaying = true;
     lastPerf = performance.now();
-    if (hasAudio) {
-      audioEl.playbackRate = playbackRate;
-      audioEl.currentTime = currentTime;
-      audioEl.play().catch(() => {});
-    }
+    if (hasAudio && audioEl.readyState >= 1) startAudio();
     btnPlay.textContent = "⏸ 暂停 (Space)";
   }
 }
@@ -1253,12 +1332,8 @@ function loop(now) {
   if (isPlaying) {
     if (hasAudio && !audioEl.paused) currentTime = audioEl.currentTime;
     else if (!hasAudio) currentTime += ((now - lastPerf) / 1000) * playbackRate;
-    if (currentTime >= DUR) {
-      currentTime = DUR;
-      isPlaying = false;
-      btnPlay.textContent = "▶ 重播 (Space)";
-    }
-    renderFrame(currentTime);
+    if (currentTime >= DUR) finished();
+    else renderFrame(currentTime);
   }
   lastPerf = now;
   requestAnimationFrame(loop);
@@ -1267,6 +1342,7 @@ function loop(now) {
 btnPlay.addEventListener("click", togglePlay);
 btnRestart.addEventListener("click", () => seekTo(0));
 btnHide.addEventListener("click", () => controls.classList.toggle("hidden"));
+stage.addEventListener("dblclick", () => controls.classList.toggle("hidden"));
 btnFs.addEventListener("click", () => {
   if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
   else document.exitFullscreen?.();
@@ -1281,18 +1357,47 @@ speedSel.addEventListener("change", () => {
   playbackRate = Number(speedSel.value);
   if (hasAudio) audioEl.playbackRate = playbackRate;
 });
+let chosenAudio = "";
+function loadAudio(src, label) {
+  audioEl.pause();
+  chosenAudio = label;
+  hasAudio = true;
+  audioStatus.textContent = "读取音频…";
+  audioEl.src = src;
+}
+audioEl.addEventListener("loadedmetadata", () => {
+  const ok = Math.abs(audioEl.duration - DUR) < 0.5;
+  audioStatus.textContent = ok ? "已载入 · " + chosenAudio : "音频时长不符";
+  audioStatus.title = chosenAudio + " · " + fmtClock(audioEl.duration);
+  audioEl.currentTime = currentTime;
+  if (isPlaying) startAudio();
+});
+audioEl.addEventListener("error", () => {
+  hasAudio = false;
+  isPlaying = false;
+  btnPlay.textContent = "▶ 播放 (Space)";
+  audioStatus.textContent = "未载入 · 请选音频";
+});
+audioEl.addEventListener("ended", finished);
 audioFile.addEventListener("change", (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  audioEl.src = URL.createObjectURL(file);
-  hasAudio = true;
-  audioStatus.textContent = `已同步: ${file.name}`;
-  audioEl.currentTime = currentTime;
-  if (isPlaying) {
-    audioEl.playbackRate = playbackRate;
-    audioEl.play().catch(() => {});
-  }
+  if (audioEl.src.startsWith("blob:")) URL.revokeObjectURL(audioEl.src);
+  loadAudio(URL.createObjectURL(file), file.name);
 });
+
+const compare = document.getElementById("compare");
+for (const point of DATA.meta.listenPoints || []) {
+  const button = document.createElement("button");
+  button.className = "btn";
+  button.textContent = point.label;
+  button.title = "回听 " + fmtClock(point.timeSec);
+  button.onclick = () => {
+    seekTo(point.timeSec);
+    if (!isPlaying) togglePlay();
+  };
+  compare.appendChild(button);
+}
 
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
@@ -1308,8 +1413,13 @@ if (params.get("bg")) {
   stage.className = `bg-${bgModeSel.value}`;
 }
 if (params.get("hud") === "0") controls.classList.add("hidden");
-if (params.get("t")) currentTime = Number(params.get("t")) || 0;
+if (params.get("t")) currentTime = Math.max(0, Math.min(DUR, Number(params.get("t")) || 0));
+if (DATA.meta.audioSrc) {
+  const url = new URL(DATA.meta.audioSrc, location.href);
+  if (url.protocol === location.protocol && url.host === location.host) loadAudio(url.href, "原曲");
+}
 
+fitStage();
 renderFrame(currentTime);
 requestAnimationFrame(loop);
 </script>
@@ -1321,7 +1431,9 @@ requestAnimationFrame(loop);
 def build_html_preview(song_dir: Path, cues_path: Path, out_html: Path) -> Path:
     """Combine real polyphonic/monophonic pitch bars, drum sublanes, 10Hz envelopes & cues into preview.html."""
     cues_data = json.loads(cues_path.read_text(encoding="utf-8"))
+    _validate_cues_data(cues_data)
     envelopes = extract_preview_payload(song_dir, hz=10)
+    _validate_cues_data(cues_data, float(envelopes.get("durationSec", 0.0)))
 
     payload = {
         "meta": cues_data["meta"],

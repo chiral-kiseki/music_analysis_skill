@@ -96,8 +96,11 @@ class BarMetrics(BaseModel):
 class SongMetricsReport(BaseModel):
     slug: str
     durationSec: float
-    bpmBeatTrack: float
-    bpmRefined: float
+    bpmBeatTrack: float | None
+    bpmRefined: float | None
+    bpmUsed: float
+    bpmCandidates: list[float] = Field(default_factory=list)
+    drumOnsetsSec: list[float] = Field(default_factory=list)
     beatOffsetSec: float
     keySignature: str
     keyCorrelation: float
@@ -120,13 +123,25 @@ def rms_dbfs(x: np.ndarray) -> float:
     return round(20.0 * float(np.log10(val)), 2)
 
 
-def refine_bpm_long_range(drums_or_mix_mono: np.ndarray, sr: int) -> tuple[float, float, float]:
-    """Combine beat_track with long-range 4/8-bar onset autocorrelation to prevent +-1-3 BPM drift."""
+def validate_grid(bpm: float | None, offset: float | None = None, duration: float = float("inf")) -> None:
+    if bpm is not None and (not np.isfinite(bpm) or bpm <= 0):
+        raise ValueError("BPM must be positive and finite.")
+    if offset is not None and not 0 <= offset < duration:
+        raise ValueError("Beat offset must be within the audio duration.")
+
+
+def refine_bpm_long_range(
+    drums_or_mix_mono: np.ndarray, sr: int, bpm_override: float | None = None,
+) -> tuple[float | None, float | None, float]:
+    """Estimate tempo using 4/8-beat lags. The phase estimate is not a verified downbeat."""
+    validate_grid(bpm_override, None, len(drums_or_mix_mono) / sr)
     onset_env = librosa.onset.onset_strength(y=drums_or_mix_mono, sr=sr, hop_length=256)
     tempo_bt, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=256)
     bpm_bt = float(np.atleast_1d(tempo_bt)[0])
-    if bpm_bt <= 0:
-        bpm_bt = 120.0
+    if not np.isfinite(bpm_bt) or bpm_bt <= 0 or len(beat_frames) < 2:
+        if bpm_override is not None:
+            return None, None, 0.0
+        raise ValueError("No reliable beat detected. Confirm BPM and supply --bpm and --beat-offset.")
 
     # Autocorrelate across middle active portion to avoid intro claps/outro fade
     n = len(onset_env)
@@ -138,12 +153,13 @@ def refine_bpm_long_range(drums_or_mix_mono: np.ndarray, sr: int) -> tuple[float
     if ac[0] > 0:
         ac = ac / ac[0]
 
-    # Search tightly around bpm_bt (+-5 BPM) at 0.1 BPM resolution scoring 1-bar (4 beats) & 2-bar (8 beats) lags
+    # Score 4/8-beat lags near the detected tempo, without forcing a half/double-time decision.
     lo = max(55.0, bpm_bt - 5.0)
     hi = min(210.0, bpm_bt + 5.0)
     best_bpm = bpm_bt
     best_score = -1e9
-    for cand in np.linspace(lo, hi, int(round((hi - lo) * 10)) + 1):
+    candidates = np.linspace(lo, hi, int(round((hi - lo) * 10)) + 1) if hi >= lo else ()
+    for cand in candidates:
         lag4 = int(round(4.0 * 60.0 / cand * fps))
         lag8 = int(round(8.0 * 60.0 / cand * fps))
         score = 0.0
@@ -156,7 +172,7 @@ def refine_bpm_long_range(drums_or_mix_mono: np.ndarray, sr: int) -> tuple[float
             best_bpm = float(cand)
 
     beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=256)
-    beat_dur = 60.0 / best_bpm
+    beat_dur = 60.0 / (bpm_override or best_bpm)
     offset = float(beat_times[0] % beat_dur) if len(beat_times) > 0 else 0.0
     return round(bpm_bt, 2), round(best_bpm, 2), round(offset, 4)
 
@@ -276,6 +292,7 @@ def compute_song_metrics(
     bpm_override: float | None = None,
     key_override: str | None = None,
     windows: list[tuple[str, float, float]] | None = None,
+    beat_offset_override: float | None = None,
 ) -> SongMetricsReport:
     """Compute full MIR & popular-musicology technical metrics from separated stems."""
     stems_dir = song_dir / "stems"
@@ -287,6 +304,11 @@ def compute_song_metrics(
     mix_st, _ = load_audio(mix_path, target_sr=sr, stereo=True)
     mix_mono = 0.5 * (mix_st[0] + mix_st[1])
     duration_sec = round(len(mix_mono) / sr, 3)
+    validate_grid(bpm_override, beat_offset_override, duration_sec)
+    if windows is not None:
+        for label, start, end in windows:
+            if not 0 <= start < end <= duration_sec + 0.1 or start >= duration_sec:
+                raise ValueError(f"Invalid section window {label!r}: {start}–{end}s")
 
     stem_stereos: dict[StemName, np.ndarray] = {}
     stem_monos: dict[StemName, np.ndarray] = {}
@@ -315,9 +337,12 @@ def compute_song_metrics(
             silent_stems.append(s)
 
     # 1. Long-range verified BPM
-    bpm_source = stem_monos.get("drums", mix_mono)
-    bpm_bt, bpm_refined, beat_offset = refine_bpm_long_range(bpm_source, sr)
-    bpm_use = float(bpm_override) if bpm_override is not None else bpm_refined
+    bpm_source = stem_monos["drums"] if "drums" in true_lineup else mix_mono
+    bpm_bt, bpm_refined, beat_offset = refine_bpm_long_range(bpm_source, sr, bpm_override)
+    bpm_use = bpm_override if bpm_override is not None else bpm_refined
+    assert bpm_use is not None
+    if beat_offset_override is not None:
+        beat_offset = beat_offset_override
 
     # 2. Key estimation from harmonic stems
     harm_parts = [stem_monos[k] for k in ("guitar", "piano", "bass", "other") if k in stem_monos and stem_summaries[k].active]
@@ -633,6 +658,9 @@ def compute_song_metrics(
         durationSec=duration_sec,
         bpmBeatTrack=bpm_bt,
         bpmRefined=bpm_refined,
+        bpmUsed=bpm_use,
+        bpmCandidates=[bpm_refined / 2, bpm_refined, bpm_refined * 2] if bpm_refined else [],
+        drumOnsetsSec=np.round(drum_peaks_t, 4).tolist() if "drums" in true_lineup else [],
         beatOffsetSec=beat_offset,
         keySignature=key_est,
         keyCorrelation=key_corr,

@@ -84,6 +84,10 @@ def render_excerpt(
     mix = apply_fade(mix, sr, fade_sec=0.04)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    rate_tag = f"_{int(round(excerpt.playbackRate * 100))}pct" if abs(excerpt.playbackRate - 1.0) >= 1e-3 else ""
-    out_path = out_dir / f"{excerpt.id}{rate_tag}.wav"
+    out_path = excerpt_output_path(excerpt, out_dir)
     return save_wav(out_path, mix, sr=sr)
+
+
+def excerpt_output_path(excerpt: AudioExcerpt, out_dir: Path) -> Path:
+    rate_tag = f"_{int(round(excerpt.playbackRate * 100))}pct" if abs(excerpt.playbackRate - 1.0) >= 1e-3 else ""
+    return out_dir / f"{excerpt.id}{rate_tag}.wav"

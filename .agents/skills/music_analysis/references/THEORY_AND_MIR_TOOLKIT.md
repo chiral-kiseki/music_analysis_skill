@@ -1,20 +1,6 @@
 # 技术指标实测、多轨扒谱与论文映射工具箱（Theory-to-MIR & AMT Toolkit）
 
-本手册将现代 MIR / 音乐学论文方法与本地 GPU **多轨神经网络扒谱（`transcribe.py`）**、**量化声学测度（`metrics.py`）**直接映射为一键可复现 CLI，确保每一次拆解与可视化都**有真实乐谱、有声学证物、有听觉对照**。
-
-```powershell
-# 1. 多轨神经网络扒谱（默认 hybrid = Basic Pitch ONNX + ADTOF 鼓谱）+ 左右声道试听对照
-.venv\Scripts\python.exe -m music_analyzer.cli transcribe songs/<slug> --bpm <BPM> --export-auditions
-
-# （可选）导入人工精修或外部现成单轨 MIDI 覆盖 AI 初稿（绝不被后续重跑覆盖）
-.venv\Scripts\python.exe -m music_analyzer.cli import-track-midi songs/<slug> guitar path/to/guitar.mid
-
-# 2. 一键输出全曲 Soundbox / 切分度 / 人声音域 / 和声张力 / Farbood 张力曲线 + 轻量化分轨试听 MP3
-.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --export-previews
-
-# 确定精确段落边界后，传入段落 JSON 生成按乐段分组的精准对比表
-.venv\Scripts\python.exe -m music_analyzer.cli metrics songs/<slug> --bpm <BPM> --sections-json songs/<slug>/sections_windows.json
-```
+执行命令见 [README 单曲流程](../../../../README.md)。先估拍和听审，再按确认值扒谱。下表记录工程实现，引用的研究用于提出问题。自动谱、曲调和和弦候选都需要结合实际音频核验。
 
 ---
 
@@ -25,38 +11,39 @@
 | 声部轨 | 默认引擎 (`--engine hybrid`) | 乐器专项清洗策略 | 产出与覆盖机制 |
 | :--- | :--- | :--- | :--- |
 | **人声 (`vocals`)** | `Spotify Basic Pitch` (ONNX，零 TensorFlow) | `100–1150 Hz`；分轨 RMS 门限 `-42 dBFS`；单音旋律解码 + 消除抖动微裂 | `midi/auto/vocals.mid`（可被 `midi/overrides/vocals.mid` 覆盖） |
-| **电吉他 (`guitar`)** | `Spotify Basic Pitch` (ONNX) | `75–1350 Hz`；RMS 门限 `-46 dBFS`；失真八度/十二度泛音抑制 + 相邻半音去重 + ≤3 声部纯乐谱上限 | `midi/auto/guitar.mid`（可被 `midi/overrides/guitar.mid` 覆盖） |
-| **电贝斯 (`bass`)** | `Spotify Basic Pitch` (ONNX) | `32–300 Hz`；RMS 门限 `-44 dBFS`（彻底消灭静音抽空段假音）；严格单音 + 强低八度基音优先 | `midi/auto/bass.mid`（可被 `midi/overrides/bass.mid` 覆盖） |
+| **电吉他 (`guitar`)** | `Spotify Basic Pitch` (ONNX) | `75–1350 Hz`；RMS 门限 `-46 dBFS`；失真八度/十二度泛音抑制 + 相邻半音去重 + 目标最多 3 个声部，短尾音可能重叠 | `midi/auto/guitar.mid`（可被 `midi/overrides/guitar.mid` 覆盖） |
+| **电贝斯 (`bass`)** | `Spotify Basic Pitch` (ONNX) | `32–300 Hz`；RMS 门限 `-44 dBFS`（抑制弱信号误报）；严格单音 + 强低八度基音优先 | `midi/auto/bass.mid`（可被 `midi/overrides/bass.mid` 覆盖） |
 | **钢琴 (`piano`)** | `Spotify Basic Pitch` (ONNX) | `27.5–4200 Hz`；RMS 门限 `-46 dBFS`；≤4 声部复音清洗 | `midi/auto/piano.mid`（仅在活跃轨 `>-55 dBFS` 时生成） |
-| **架子鼓 (`drums`)** | **`ADTOF-pytorch`**（GPU FrameRNN 神经网络鼓谱） | RMS 门限 `-44 dBFS`；标准 GM 鼓映射（`36` 底 / `38` 军 / `47` 嗵 / `42` 踩镲 / `49` Crash 大镲 / `51` 叮叮镲），彻底消除假嗵鼓 | `midi/auto/drums.mid`（可被 `midi/overrides/drums.mid` 覆盖） |
+| **架子鼓 (`drums`)** | **`ADTOF-pytorch`**（GPU FrameRNN 神经网络鼓谱） | RMS 门限 `-44 dBFS`；标准 GM 鼓映射（`36` 底 / `38` 军 / `47` 嗵 / `42` 踩镲 / `49` Crash 大镲 / `51` 叮叮镲），注意核听串音误报 | `midi/auto/drums.mid`（可被 `midi/overrides/drums.mid` 覆盖） |
 
-- **可选备选引擎**：支持 `--engine yourmt3`（OpenMIRLab `mt3-infer` YourMT3+ Perceiver-TF MoE，需 `transformers==4.44.2`）。实测在 Demucs 分离后的干净单轨上，`hybrid`（Basic Pitch ONNX + ADTOF）比 `yourmt3` 更准、更快（15×）且无邦戈/康加杂音。
-- **左右声道听觉自检**：`--export-auditions` 自动生成 `songs/<slug>/midi/auditions/audition_<stem>.mp3`（左耳原分轨 / 右耳 MIDI 合成音），可直接戴耳机或用 `read_file` 核验扒谱准确度；同时自动合并总谱 `songs/<slug>/midi/full_band.mid` 与统一索引 `songs/<slug>/midi/score.json`。
-
----
-
-## 一、从理论概念到 Python 实测指标速查表
-
-| 论文 / 理论概念 | 对应可计算指标 | Python 实现要点（基于 6 轨 WAV） | 常见实战避坑 |
-| :--- | :--- | :--- | :--- |
-| **长程节拍与拍号稳定度** | Multi-bar Autocorrelation BPM & Downbeat Grid | 先用 `drums.wav` 的 `onset_strength` 做 4/8 小节自相关寻峰，再跨 32–96 小节结构边界验证 `(t_end - t_start) / bars` | 单次 `librosa.beat_track` 遇到前奏拍手/大休止极易偏 ±1–3 BPM，**必须做长程小节跨度核验** |
-| **Witek / Longuet-Higgins 切分度** | Off-beat / On-beat Energy Ratio & 16th-Step Syncopation Score | 在 16 分网格上，按强弱拍权重（Beat 1=0, Beat 3=-1, Beat 2/4=-2, 8th=-3, 16th=-4）统计非强拍起音紧跟强拍休止的占比 | 区分“鼓组切分”与“旋律/吉他抢拍（Anticipation）”，分别对 `drums.wav` 与 `vocals/guitar.wav` 计算 |
-| **Temperley 音域与旋律统计** | Section Vocal Pitch Quartiles (`p5 / median / p97 / max`) & Interval Histogram | 对 `vocals.wav` 跑 `librosa.pyin(fmin=110, fmax=1100)`，按段落过滤 `voiced_prob > 0.35` 后算分位数与相邻音程跳进比 | 用 `p5` 和 `p97` 避开瞬态假音/换气杂点；`median` 差值最能准确量化主副歌音区跃升 |
-| **Nobile 功能回路 & Chew 调性张力** | Per-Bar Bass Root (`pyin`) + Harmonic Stem CQT Chroma | 低频根音取 `bass.wav`（`fmin=35, fmax=260`）小节众数，和声色彩取 `guitar+piano+other` 的 `chroma_cqt` 均值，比对主调音阶离调能量（非调内音占比） | 主歌撤贝斯时 `bass.wav` 为静音（<-65 dBFS），此时根音须改由 `guitar/piano` 低频频段读取 |
-| **Allan Moore 三维 Soundbox（高度）** | Per-Section Spectral Centroid & Band Energy Ratio (Sub / Mid / Air) | 用 `librosa.feature.spectral_centroid` 与分频带 RMS（`20-120Hz` 低频地板、`120-2kHz` 中频、`5k-16kHz` 高频空气）对比各段落 | 量化“主歌闷/干 → 副歌亮/开”的客观依据 |
-| **Allan Moore 三维 Soundbox（宽度）** | Stereo Side-to-Mid Ratio (`RMS(L-R) / RMS(L+R)`) & L/R Correlation | 直接读取立体声 `mix_48k.wav` / `guitar.wav` / `vocals.wav` 计算 `mid=(L+R)/2`, `side=(L-R)/2` 的分贝差 | 瞬间量化单声道聚焦（主歌/桥段）vs 宽立体声双吉他/叠录和声墙（副歌） |
-| **McAdams 配器分组与织体密度** | Per-2s / Per-Bar 6-Stem dBFS Matrix & Active Stem Count | 计算 6 条分轨每 2 秒/每小节 RMS dBFS；低于 `-55 dBFS` 判为静默，找出真实乐队编制与隐藏抽空段 | 极易揪出人耳易忽略的编曲杀手锏（如某轨全程静默、主歌贝斯消失 26 秒、鼓手突停 1 小节） |
-| **Farbood 综合张力曲线** | Standardized Multi-Parameter Convergence (`z-score` 聚合) | 将每小节 `响度 dB`、`音高高度`、`起音密度`、`频谱质心`、`和声离调度` 归一化对比，标出同步共振峰与刻意错位点 | 用来精准锁定全曲 3–5 个最值得放动画组件或 Solo 切片的高能瞬间 |
+- **可选备选引擎**：支持 `--engine yourmt3`（OpenMIRLab `mt3-infer` YourMT3+ Perceiver-TF MoE，需 `transformers==4.44.2`）。已有单曲对比记录，换曲后需重新抽听，速度与准确度不作保证。
+- **左右声道听觉自检**：`--export-auditions` 自动生成 `songs/<slug>/midi/auditions/audition_<stem>.mp3`（左耳原分轨 / 右耳 MIDI 合成音），可用支持音频的工具或耳机抽查起音、漏音和串音；同时自动合并总谱 `songs/<slug>/midi/full_band.mid` 与统一索引 `songs/<slug>/midi/score.json`。
 
 ---
 
-## 二、逐轨听审防超限实操规范
+## 一、读懂测量结果
 
-- `htdemucs_6s` 输出的 48kHz 24-bit 立体声 WAV 面向 Premiere Pro 无损剪辑，单轨约 60–75 MB。
-- AI 进行逐轨听审时，**绝不修改原始 48kHz WAV**，而是用 `imageio-ffmpeg` 在临时目录转出 96kbps 预览 MP3（每 2 分钟约 1.4 MB），再通过 `read_file` 逐轨听审 `drums` / `bass` / `guitar` / `piano` / `vocals`：
-  - 重点核听算法看不出的微操：**人声吸气声、和声叠录进出点、鼓组鬼音（Ghost Notes）与反镲、贝斯滑音（Slide）/高把位旋律、吉他闷音（Palm Mute）/击勾弦（Hammer-on/Pull-off）**。
+使用 `metrics.json` 时先对齐 `durationSec`、`bpmUsed`、`beatOffsetSec` 和窗口来源。未提供分段且工程无段落时会按固定小节数分块；这类块不能直接命名为主歌或副歌。计算实现见 [metrics.py](../../../../analyzer/music_analyzer/metrics.py)。文献用于解释观测，项目指标仅按以下定义解读。
 
----
+| 分析对象 | 代码实际测量 | 使用边界与复核 |
+|---|---|---|
+| 速度与强拍 | `bpmBeatTrack` 是候选初值，`bpmRefined` 在附近用 4 拍和 8 拍的起音自相关优化。`bpmCandidates` 列出半速、原速和倍速供核拍 | 优先活跃鼓轨，静音时改用混音。估计的拍内相位不能确定哪一拍是小节第一拍。没有足够拍点时保留空估计，不能把指定值称为自动识别 |
+| 鼓组切分 | `syncopationIndex` 按每小节 16 格强度归一化，阈值 0.28。比较起音格与下一格的节拍权重，遇到更强且空的格累加加权差 | 第 1 拍权重 0，第 3 拍 −1，第 2/4 拍 −2，其他八分位 −3，十六分位 −4。末格回看本小节首格。该简化量不能预测听众的律动感 |
+| 反拍与提前 | `offbeatEnergyRatio` 为落在四个正拍格以外的起音能量占比。`anticipatoryRate` 取最后两格的能量占比。`drumOnsetRatePerSec` 是鼓起音峰数除以秒数 | 不等同于 MIDI 击打次数或实际抢拍率。另听声部是否在下一强拍延续，微时间需对未量化起音另测 |
+| 旋律与音区 | 人声 pYIN 110–1100 Hz，筛选有声且概率大于 0.35 的帧。分段统计 p5、中位、p97、最大值与 p97−p5 跨度 | `vocalLeapRate` 统计相邻有效帧四舍五入后的非零音高变化中至少 3 半音的比例。休止、颤音、滑音、叠唱和八度误判都会影响结果 |
+| 调性与和声 | 全曲 Chroma 与大小调轮廓相关。`bassRoot` 是符合门限的贝斯估计音高中最常出现的音。`topChordPcs` 是小节平均色度前三位；`outOfKeyRatio` 是相对全曲音阶的调外色度比例 | 相关系数不是正确率。手动改调后原估计的相关性不能证明指定调性。低音可能是转位、经过音或踏板，色度排名不能唯一确定和弦。用逐次换和弦位置的持续音和解决核验 |
+| 频谱高度与明暗 | 混音降采样至 22.05 kHz 后计算频谱质心和功率占比。低频 20–120 Hz、中频 120–2500 Hz、高频 5 kHz 至约 10.8 kHz | 频带并未覆盖全谱，比例无需合为 1。质心上升可能来自镲片、人声、泛音或编配变化，不能代替音高或混响测量 |
+| 声像宽度 | 混音 `mid=(L+R)/2`，`side=(L−R)/2`。`stereoSideMidDb` 是 side 和 mid 的 RMS 分贝差，`stereoCorrelation` 是左右相关系数 | 优先比较同曲相邻段。在静音或相位抵消窗口需另听。要判断某一声部的声像，必须单独核听或测量该声部 |
+| 活跃声部 | `trueLineup` 是全曲 RMS 高于 −55 dBFS 的分轨类别。静音区间按 0.5 秒步长查找持续至少 4 秒的弱信号。小节活跃阈值为 −48 dBFS，乐段通常用段内小节电平中位数 | 分离残留、门限和单声道折叠会改变结果。单个短音可能被段落统计忽略，需回查小节及原混音 |
+| 动态与综合强度 | `dynamicRangeDb` 为有效小节 RMS 的 p95−p10。`farboodTensionZ` 是曲内各指标标准分加权和，响度 28%、人声音高 18%、鼓起音密度和活跃分轨数各 16%、频谱质心 12%、声像宽度 10% | 缺失人声音高用有效小节中位数填补，全部缺失时为常量。该分数没有直接计入和声或切分，不是 Farbood 时间模型复现。只在同曲内挑选回听片段 |
+
+## 二、逐轨听审与校正
+
+1. **先校准时间**。在前后两个同等位置的强拍之间数完整拍数，以 `60 × 间隔拍数 ÷ 间隔秒数` 核算速度。例：4/4 下从第 1 小节首拍到第 9 小节首拍有 32 拍间隔。起点对但结尾错时查速度漂移；全程固定偏移时查版本、前导静音与起拍；小节错而拍点对时查弱起和拍号。可用 `--beat-offset` 指定首个已确认的小节起点，避免将它缩减为拍内余数。
+2. **按来源听**。`metrics --export-previews` 为活跃轨生成 96 kbps 的 `cache/previews/*_preview.mp3`。用实际可播放的接口核听，必要时缩短到同一窗口。漏掉的弱轨查原始 WAV。压缩预览不适合确认高频细节或精确电平。
+3. **同窗交叉验证**。左耳原分轨、右耳简化 MIDI 合成。只比起音、音区、持续与漏错音，不能据此还原音色、弯音或踏板。对静音段检查新起音，对密集段检查泛音残留或真音被删。鼓事件进入工程会按声道和十六分格合并，核查原始细节要回到 `score.json` 及音频。
+4. **处理冲突**。先核对混音和分轨是否同一版本、试听文件是否在最后一次改谱后生成。检查单音和复音限制、门限、合并间隙及手工谱对齐。冲突未解时，记录具体秒点、候选读法和影响，前台可不显示不可靠的音符或和弦。
+5. **区分检查结果**。`check --stage N` 返回非零时修复确定的数据问题。`Review` 是复听提示。鼓谱时差以不同起音时刻对最近的 `drumOnsetsSec` 求中位差，至少 8 个时刻、中位偏移绝对值 ≥50 ms 且绝对中位差 ≤25 ms 时提示。和弦根音在完整覆盖的小节中同时未见于低音及最强三音级时提示。两种比较都可能漏检或误报，不能自动校时或改和弦。人工工程和自动事件有差异时核对编辑意图。
 
 ## 三、核心参考文献索引（供深度拆解引用）
 

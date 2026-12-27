@@ -13,7 +13,8 @@ from rich.console import Console
 from rich.table import Table
 
 from .audio_io import PREMIERE_SR, get_ffmpeg_exe, save_wav
-from .clips import render_excerpt
+from .checks import check_delivery
+from .clips import excerpt_output_path, render_excerpt
 from .features import analyze_song_directory, import_midi_notes
 from .html_preview import build_html_preview
 from .metrics import compute_song_metrics, export_listening_previews
@@ -38,6 +39,26 @@ from .transcribe import import_track_override, transcribe_song_stems
 
 app = typer.Typer(help="Music analysis & Premiere/Remotion data pipeline CLI.")
 console = Console()
+
+
+@app.command()
+def check(
+    song_dir: Path = typer.Argument(..., exists=True, file_okay=False),
+    stage: int = typer.Option(1, "--stage", min=1, max=3, help="1 script, 2 HTML, 3 pre-render project"),
+) -> None:
+    """Check files, timing, and consistency without modifying any song data."""
+    review: list[str] = []
+    try:
+        issues = check_delivery(song_dir, stage, review=review)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        issues = [f"Invalid or incomplete input: {exc}"]
+    for hint in review:
+        typer.echo(f"Review: {hint}")
+    if issues:
+        for issue in issues:
+            typer.echo(f"- {issue}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"Stage {stage} data checks passed. Listening and visual review remain separate.")
 
 
 @app.command()
@@ -87,11 +108,12 @@ def analyze(
     title: str = typer.Option("", "--title", help="Display title"),
     artist: str = typer.Option("", "--artist", help="Artist / band"),
     bpm: Optional[float] = typer.Option(None, "--bpm", help="Override detected BPM"),
+    beat_offset: Optional[float] = typer.Option(None, "--beat-offset", help="First downbeat in seconds"),
     key: Optional[str] = typer.Option(None, "--key", help="Override detected key (e.g. 'E major')"),
     overwrite_project: bool = typer.Option(
         False,
         "--overwrite-project",
-        help="Also overwrite curated project.json (NEVER use without backup.py first).",
+        help="Replace curated project.json only when explicitly requested.",
     ),
 ) -> None:
     """Extract BPM, key, 16th-note drum grid, melody notes, and per-bar stem loudness."""
@@ -102,6 +124,7 @@ def analyze(
         title=title or slug,
         artist=artist,
         bpm_override=bpm,
+        beat_offset_override=beat_offset,
         key_override=key,
     )
     auto_path = song_dir / "analysis.auto.json"
@@ -128,6 +151,14 @@ def extract_clips(
     if not project.audio.excerpts:
         console.print("[yellow]No audio.excerpts defined in project.json.[/]")
         return
+    targets = [excerpt_output_path(ex, target_dir) for ex in project.audio.excerpts]
+    conflicts = [path for path in targets if path.exists()]
+    if len(set(targets)) != len(targets):
+        raise ValueError("Multiple excerpts resolve to the same output file. Give each excerpt a unique id or playback rate.")
+    if conflicts:
+        raise FileExistsError(
+            f"Export target already exists: {conflicts[0]}. Choose a new version directory with --out-dir."
+        )
     for ex in project.audio.excerpts:
         written = render_excerpt(song_dir, ex, target_dir)
         console.print(f"  [green]CLIP[/] {ex.id} -> {written}")
@@ -136,11 +167,22 @@ def extract_clips(
 @app.command("export-srt")
 def export_srt_cmd(
     song_dir: Path = typer.Argument(..., help="Song directory containing project.json"),
+    out_dir: Optional[Path] = typer.Option(None, "--out-dir", help="Output folder (defaults to <song_dir>/subtitles)"),
 ) -> None:
     """Export lyrics.srt and commentary.srt for Jianying (剪映) and Premiere Pro."""
     proj_path = song_dir / "project.json"
     project = SongProject.model_validate_json(proj_path.read_text(encoding="utf-8"))
-    sub_dir = song_dir / "subtitles"
+    sub_dir = out_dir or (song_dir / "subtitles")
+    targets = []
+    if project.lyrics:
+        targets.append(sub_dir / "lyrics.srt")
+    if project.commentary:
+        targets.append(sub_dir / "commentary.srt")
+    conflicts = [path for path in targets if path.exists()]
+    if conflicts:
+        raise FileExistsError(
+            f"Export target already exists: {conflicts[0]}. Choose a new version directory with --out-dir."
+        )
     if project.lyrics:
         p = export_lyrics_srt(project.lyrics, sub_dir / "lyrics.srt")
         console.print(f"[green]Exported lyrics SRT:[/] {p}")
@@ -192,6 +234,7 @@ def import_midi_cmd(
 def metrics_cmd(
     song_dir: Path = typer.Argument(..., help="Song directory containing stems/"),
     bpm: Optional[float] = typer.Option(None, "--bpm", help="Optional verified BPM override"),
+    beat_offset: Optional[float] = typer.Option(None, "--beat-offset", help="First downbeat in seconds"),
     key: Optional[str] = typer.Option(None, "--key", help="Optional verified key override (e.g. 'E major')"),
     sections_json: Optional[Path] = typer.Option(
         None,
@@ -206,8 +249,12 @@ def metrics_cmd(
 ) -> None:
     """Compute research-backed MIR & popular-musicology metrics (Soundbox, Syncopation, Vocal Register, Farbood Tension)."""
     windows = None
-    if sections_json is not None and sections_json.is_file():
+    if sections_json is not None:
+        if not sections_json.is_file():
+            raise typer.BadParameter(f"Section windows not found: {sections_json}")
         raw_w = json.loads(sections_json.read_text(encoding="utf-8"))
+        if not isinstance(raw_w, list) or not raw_w or not all(isinstance(w, list) and len(w) == 3 for w in raw_w):
+            raise typer.BadParameter("Expected a nonempty list of [label, startSec, endSec] windows.")
         windows = [(str(item[0]), float(item[1]), float(item[2])) for item in raw_w]
     elif (song_dir / "project.json").is_file():
         proj = SongProject.model_validate_json((song_dir / "project.json").read_text(encoding="utf-8"))
@@ -215,7 +262,10 @@ def metrics_cmd(
             windows = [(s.name, s.startSec, s.endSec) for s in proj.sections]
 
     console.print(f"[bold cyan]Computing MIR & musicology metrics[/] for [green]{song_dir.name}[/] ...")
-    report = compute_song_metrics(song_dir=song_dir, bpm_override=bpm, key_override=key, windows=windows)
+    report = compute_song_metrics(
+        song_dir=song_dir, bpm_override=bpm, key_override=key,
+        windows=windows, beat_offset_override=beat_offset,
+    )
     out_path = song_dir / "metrics.json"
     out_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
@@ -224,9 +274,13 @@ def metrics_cmd(
     summary.add_column("Metric", style="cyan")
     summary.add_column("Measured Value", style="green")
     summary.add_row("Duration", f"{report.durationSec:.2f} s")
-    summary.add_row("BPM (beat_track / refined)", f"{report.bpmBeatTrack} / {report.bpmRefined} BPM (offset {report.beatOffsetSec}s)")
-    summary.add_row("Key Signature", f"{report.keySignature} (CQT corr={report.keyCorrelation})")
-    summary.add_row("True Band Lineup", ", ".join(report.trueLineup) or "none")
+    summary.add_row("BPM (beat_track / refined)", f"{report.bpmBeatTrack} / {report.bpmRefined}")
+    if report.bpmCandidates:
+        summary.add_row("Check half / normal / double", " / ".join(f"{x:g}" for x in report.bpmCandidates))
+    summary.add_row("Grid in use", f"{report.bpmUsed} BPM (offset {report.beatOffsetSec}s)")
+    summary.add_row("Key Signature", f"{report.keySignature} (manual)" if key else
+                    f"{report.keySignature} (CQT corr={report.keyCorrelation})")
+    summary.add_row("Detected active stems", ", ".join(report.trueLineup) or "none")
     summary.add_row("Silent Stems (<-55 dBFS)", ", ".join(report.silentStems) or "none")
     summary.add_row("Dynamic Range (p95-p10)", f"{report.dynamicRangeDb} dB")
     console.print(summary)
@@ -304,7 +358,10 @@ def import_track_midi_cmd(
     bpm: Optional[float] = typer.Option(None, "--bpm", help="Optional tempo metadata"),
 ) -> None:
     """Install a curated .mid override for one track and rebuild score.json + full_band.mid."""
-    score = import_track_override(song_dir=song_dir, stem=track, midi_path=midi_path, bpm=bpm)
+    try:
+        score = import_track_override(song_dir=song_dir, stem=track, midi_path=midi_path, bpm=bpm)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     info = score["tracks"].get(track, {})
     console.print(f"[bold green]Installed override for {track}:[/] {info.get('count', 0)} events -> {info.get('midiFile', '')}")
 

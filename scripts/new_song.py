@@ -13,6 +13,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SONGS_DIR = REPO_ROOT / "songs"
+ANALYSIS_TEMPLATE = REPO_ROOT / ".agents/skills/music_analysis/templates/analysis.md"
 
 
 def sha256_file(path: Path) -> str:
@@ -84,42 +85,14 @@ def scaffold_song(slug: str, title: str, artist: str, audio_source: Path | None,
 - **状态**: `DONE`
 - **目标**: 创建标准目录结构、音频指纹 `manifest.json` 与文稿模板
 - **产出**: `songs/{safe_slug}/`
-- **下一步**: 放入或确认 `raw/` 原音频 → 运行 `uv run music-analyze separate` 与 `analyze`
+- **下一步**: 确认原音频，按 README 第一阶段完成分轨、核拍、扒谱、听审和文稿检查。
 """
         log_path.write_text(log_content, encoding="utf-8")
 
     analysis_md = song_dir / "analysis.md"
     if not analysis_md.exists():
-        analysis_md.write_text(
-            f"""# 音乐拆解文稿：{title or safe_slug}
-
-> **核心听感命题**：待确立（例：为什么这首歌越听越急 / 副歌爆发力从何而来？）
-> **基础信息**：调号 `TBD` · 拍号 `4/4` · BPM `TBD`
-
----
-
-## 1. 段落结构总览
-| 段落 | 起止时间 | 小节范围 | 核心看点（旋律 / 鼓点 / 配器） | 建议动画组件 |
-| :--- | :--- | :--- | :--- | :--- |
-| Intro | 00:00 - 00:00 | Bar 1 - ? | 待补充 | TopCommentary |
-
-## 2. 旋律本身拆解
-- 动机与音高轮廓：
-- 切分 / 抢拍 / 音程张力：
-
-## 3. 鼓点与节奏拆解
-- 主体律动型（底鼓 / 军鼓 / 踩镲）：
-- 过门加花（Fill）与休止设计：
-
-## 4. 乐器拆分与织体层次
-- 分轨进出时机（人声 / 钢琴 / 吉他 / 贝斯 / 鼓 / 其他）：
-- 建议单独提出（Solo / 慢放）的亮点片段：
-
-## 5. 视频分镜与顶部短评稿（参考 BV1dsqEBBE8Z）
-- `00:00`：待补充
-""",
-            encoding="utf-8",
-        )
+        template = ANALYSIS_TEMPLATE.read_text(encoding="utf-8")
+        analysis_md.write_text(template.replace("{{title}}", title or safe_slug), encoding="utf-8")
 
     print(f"[new_song] Ready: {song_dir.relative_to(REPO_ROOT).as_posix()}")
     return song_dir

@@ -1,6 +1,6 @@
 # 视觉与后期合成规范（Visual Style Guide）
 
-面向 **Adobe Premiere Pro（主剪辑）+ 剪映（字幕辅助）**，包含 **Stage 2：16:9 交互式无边框 HTML 同步预览**（先低成本与原曲实测版式/节奏/听感）与 **Stage 3：Remotion 终稿渲染叠加层** 两套共享同一份 MIDI 真值与安全区骨架的规范。
+面向 **Adobe Premiere Pro（主剪辑）+ 剪映（字幕辅助）**，包含 **Stage 2：16:9 交互式无边框 HTML 同步预览**（先低成本与原曲实测版式/节奏/听感）与 **Stage 3：Remotion 终稿渲染叠加层** 两套画面。HTML 直接读乐谱，终稿通过人工核准的 `project.json` 读取，版式与实际渲染需单独核验。
 
 ---
 
@@ -16,6 +16,18 @@
 
 ## 二、HTML 同步预览（Stage 2）核心视觉铁律（已实测锁定）
 
+编写 `style_a_cues.json` 时，`meta` 填 `title`、`artist`、`bpm`、`beatOffsetSec`、`keySignature`。以下数组中的时间用 `startSec` 和 `endSec`，按起点递增，留白处不编造内容。
+
+| 字段 | 内容 | 终稿对应字段 |
+|---|---|---|
+| `sections` | `index`、`name`、`tag`、`accentColor`、`proofLabel`、`proofBody`，按需填 `tensionZ`、`vocalLabel`、`vocalHeightPct`、`instrumentalHint` | `sections`，补齐 `id` 及组件选择 |
+| `cues` | `text` 屏幕短评、`focus` 聚焦声部、`detail` 听感解释 | `commentary` 核对时间与大字，解释按终稿组件能力另核 |
+| `lyrics` | 中文 `zh` 和可选原文 `jp` 或 `en` | `lyrics` 的 `text`、`translation` |
+| `rhythmPatterns` | `instrument`、`badge`、`pattern`、`stepsPerBar` | `rhythmPatterns`，补齐 `id` |
+| `chordGroups` | 每组含 `id` 和 `items`，条目含起止时间、`symbol`、`degree` | 按顺序展开成 `chords` |
+
+将文稿第三部分按原曲时间逐条带入预览。大字写发现，右上角用 `detail` 补上听觉作用或对照，`focus` 填声部名。段落的 `proofLabel` 和 `proofBody` 用于没有逐条说明时的补充。实播时检查同段换短评后解释是否跟着切换，数据与比喻是否仍有比较对象，能否在下一句之前读完。别为挤进大字而删掉成立条件。
+
 1. **100% 全模块无边框（Zero Borders）**：
    - 画面内**所有模块严禁出现边框线、卡片盒底或外描框**（包括右上解说区、底部响度与声箱面板、和弦条、节拍器、音轨状态条与时间轴上下边线）。
    - 文字统一使用深色 `.halo` 轮廓描边，胶囊与指示条使用柔和暗投影，确保无论黑底、全绿幕还是亮色 MV 底片都干净锐利。
@@ -29,7 +41,7 @@
 3. **左半屏渐隐 MIDI 多轨时间轴（`0–960px`，右半屏零像素）**：
    - **空间几何**：整个时间轴容器与 Canvas 宽度锁定为画面左半边 **`960px`（`0%–50%`）**；左侧轨名区 `160px`（架子鼓 `镲/嗵/军/底` 内嵌在轨名区右侧），已播空位 `130px`，竖直打拍扫描线固定在 **`x = 290px`（画面 `15.1%` 处）** 并带随拍呼吸辉光。
    - **渐隐规则**：左侧 `0%–10%`（轨名区）保持深暗不透明以托住文字 → 过扫描线后平滑过渡半透明 → **至画面正中 `50%`（`960px`）底板与音符遮罩同时归零透明**，确保屏幕右半边（`960–1920px`）零残留、100% 透出视频背景。
-   - **纯乐谱真值渲染（来自 `midi/score.json`）**：
+   - **核验后的乐谱渲染（来自 `midi/score.json`）**：
      - 主唱人声（`#ff5fa2`）：干净单音横条 + 起音竖标；
      - 电吉他（`#f5b041`）：去失真泛音后的纯乐谱复音横条（≤3 声部）；
      - 电贝斯（`#c084fc`）：干净单音横条，静音段严格留白并标注 `静音`；
@@ -48,6 +60,6 @@
 | :--- | :--- | :--- |
 | 旋律走势、抢拍、高音推升、转调 | `staff`（滚动五线谱 + 扫描线高亮） | 原速或 `0.75×` 慢放切片 |
 | 鼓点律动、四踩、切分、过门加花 | `drums`（4 轨 16 分步进网格，吃 ADTOF 真鼓谱） | `audioCues` Solo `["drums"]` 或 `["drums", "bass"]` |
-| 吉他扫弦 / 贝斯律动型 | `rhythmPatterns`（逐拍扫色） | 保持原曲或 Solo 对应轨 |
+| 吉他扫弦 / 贝斯律动型 | `rhythm`（数据来自 `rhythmPatterns`，逐拍扫色） | 保持原曲或 Solo 对应轨 |
 | 和弦进行 / 功能转换 | `chords`（底缘 inline 逐拍高亮和弦串） | 保持原曲或 Solo `["piano", "guitar", "bass"]` |
 | 配器逐层进入 / 做减法 / 声部对比 | `stems`（6 轨「谁在响？」矩阵 + S/M 徽章） | `audioCues` 动态淡入淡出对比 |
